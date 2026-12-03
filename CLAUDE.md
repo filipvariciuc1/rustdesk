@@ -36,6 +36,7 @@
 - PowerShell passes `$null` to a `string` P/Invoke parameter as `""`: `FindWindow` needs `[NullString]::Value`.
 - Never name a class `AndroidView` (Flutter has one). The list is the "Android" peer tab (`AndroidPeersView`, `AndroidPeerCard`, `ChurchAndroid.peersModel`).
 - No Director tablet card: `scrcpy-church.sh 0` is untested.
+- Church tablets: 30 fleet (`#01`-`#30`) plus the Director (`#00`) = 31. There is no `#31`: never add a "Tablet 31" card (`node tool/remote-hands.mjs list` in `C:\dev\SongAlert` is the roster).
 - A window screenshot of the fork (fastctl `get_screenshot`) shows a device tab empty: grab real screen pixels.
 - A force-killed fork leaves its scrcpy running: kill scrcpy too before a relaunch, or the next open adopts the old window.
 - A device at one fixed address needs no finder script: give `droid-open.sh` `tcp:<host:port>` as the finder (Casita TV). `*.sh` stays LF (`.gitattributes`).
