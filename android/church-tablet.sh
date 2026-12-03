@@ -6,11 +6,36 @@
 # the wrong one accepts TCP and never answers adb. Here one tiny relay call also reads
 # adbd's own port (`service.adb.tls.port`), then hands IP + PORT to scrcpy-church.sh.
 # Never edit C:/dev/SongAlert/tool/scrcpy-church.sh; never scrcpy over the relay bridge.
+# After the tunnel is up this does what scrcpy-church.sh does (same tunnel, same
+# scrcpy flags), but when scrcpy ends by itself (a drop) it reopens scrcpy on the SAME
+# tunnel in about a second, instead of the tab starting the whole ~15 s chain again.
+# The last good IP:port is kept, so the next open skips the relay call when it still answers.
 set -u
 NN=$(printf '%02d' "$((10#${1:?usage: church-tablet.sh NN}))")
+# The tab (android_tab.dart) reads this file's last lines when the tablet cannot be reached.
+[ -n "${DROID_LOG:-}" ] && exec >"$DROID_LOG" 2>&1
 SA=C:/dev/SongAlert
 cd "$SA" || exit 1
 export SONGALERT_RELAY_URL=${SONGALERT_RELAY_URL:-https://songalert-relay-5kkhc5nkza-uc.a.run.app}
+LOCAL=$((15500 + 10#$NN))
+SERIAL=127.0.0.1:$LOCAL
+TITLE="Tablet $NN - free via Projection"
+CACHE="$(cygpath -u "${TEMP:-/tmp}" 2>/dev/null || echo /tmp)/rd-church-$NN.addr"
+
+# knock IP PORTS: prints the first port that answers an adb CNXN, from the Projection PC.
+knock() {
+  ssh -o ConnectTimeout=8 -o BatchMode=yes church-proj "powershell -NoProfile -Command \"\$b=[byte[]](67,78,88,78,1,0,0,1,0,0,4,0,7,0,0,0,50,2,0,0,188,177,167,177,104,111,115,116,58,58,0); foreach(\$p in @($2)){ try { \$c=New-Object Net.Sockets.TcpClient; \$c.Connect('$1',\$p); \$s=\$c.GetStream(); \$s.ReadTimeout=2500; \$s.Write(\$b,0,\$b.Length); \$r=New-Object byte[] 4; if(\$s.Read(\$r,0,4) -eq 4 -and [Text.Encoding]::ASCII.GetString(\$r) -match 'STLS|AUTH|CNXN'){ \$c.Close(); \$p; break }; \$c.Close() } catch {} }\"" 2>/dev/null | tr -d '\r' | grep -oE '^[0-9]+$' | head -1
+}
+
+IP=""; PORT=""
+if [ -s "$CACHE" ]; then
+  read -r CIP CPORT < "$CACHE"
+  if [ -n "${CIP:-}" ] && [ -n "${CPORT:-}" ]; then
+    echo "[$NN] trying the last address $CIP:$CPORT (no relay call)..."
+    [ -n "$(knock "$CIP" "$CPORT")" ] && { IP=$CIP; PORT=$CPORT; }
+  fi
+fi
+if [ -z "$PORT" ]; then
 
 echo "[$NN] asking the tablet for its Wi-Fi IP and adb port (tiny relay call)..."
 TMP=$(mktemp)
@@ -38,7 +63,7 @@ CANDS=$( { echo "$OUT" | grep -oE 'TLSPORT=[0-9]+' | cut -d= -f2
 PORT=""
 if [ -n "$IP" ] && [ -n "$CANDS" ]; then
   echo "[$NN] knocking on ports $CANDS from the Projection PC..."
-  PORT=$(ssh -o ConnectTimeout=8 -o BatchMode=yes church-proj "powershell -NoProfile -Command \"\$b=[byte[]](67,78,88,78,1,0,0,1,0,0,4,0,7,0,0,0,50,2,0,0,188,177,167,177,104,111,115,116,58,58,0); foreach(\$p in @($CANDS)){ try { \$c=New-Object Net.Sockets.TcpClient; \$c.Connect('$IP',\$p); \$s=\$c.GetStream(); \$s.ReadTimeout=2500; \$s.Write(\$b,0,\$b.Length); \$r=New-Object byte[] 4; if(\$s.Read(\$r,0,4) -eq 4 -and [Text.Encoding]::ASCII.GetString(\$r) -match 'STLS|AUTH|CNXN'){ \$c.Close(); \$p; break }; \$c.Close() } catch {} }\"" 2>/dev/null | tr -d '\r' | grep -oE '^[0-9]+$' | head -1)
+  PORT=$(knock "$IP" "$CANDS")
   [ -z "$PORT" ] && echo "[$NN] no port answered like adb; trying the first one anyway"
   PORT=${PORT:-${CANDS%%,*}}
 fi
@@ -47,4 +72,47 @@ if [ -z "$IP" ] || [ -z "$PORT" ]; then
   echo "$OUT" | tail -15
   exit 1
 fi
-exec bash "$SA/tool/scrcpy-church.sh" "$NN" "$IP" "$PORT"
+fi  # end of the relay lookup
+echo "$IP $PORT" > "$CACHE"
+echo "[$NN] tablet at $IP:$PORT -> local $SERIAL via church-proj"
+
+ssh -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 -N -L "$LOCAL:$IP:$PORT" church-proj &
+SSHPID=$!
+cleanup() { adb disconnect "$SERIAL" >/dev/null 2>&1; kill "$SSHPID" 2>/dev/null; }
+trap cleanup EXIT INT TERM
+
+# adb on the tunnel; true when the tablet answers as "device".
+attach() {
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    kill -0 "$SSHPID" 2>/dev/null || { echo "ssh tunnel died (port $LOCAL busy, or Projection off)"; return 1; }
+    [ "$(adb -s "$SERIAL" get-state 2>/dev/null | tr -d '\r')" = device ] && return 0
+    adb connect "$SERIAL" >/dev/null 2>&1
+    sleep 1
+  done
+  echo "adb could not connect to $SERIAL ($(adb devices | tr -d '\r' | grep "$SERIAL"))"
+  return 1
+}
+sleep 1
+attach || exit 1
+echo "[$NN] model $(adb -s "$SERIAL" shell getprop ro.product.model | tr -d '\r'). Opening scrcpy."
+
+# scrcpy ships its own, different adb; that one would restart the shared adb server
+# and drop the relay forwards. Hand it the adb on PATH instead (as droid-open.sh does).
+adb_path=$(command -v adb)
+ADB=$(cygpath -w "$adb_path" 2>/dev/null || echo "$adb_path")
+export ADB
+
+# Exit 0 = its window was closed (the tab closed): done. Anything else is a drop: the
+# tablet's encoder stops when the lock screen goes away, Wi-Fi blips. Reopen at once on
+# the same tunnel; 5 quick drops in a row = give up and let the tab say so.
+quick=0
+while :; do
+  started=$(date +%s)
+  scrcpy -s "$SERIAL" --max-size 1024 --video-bit-rate 2M --window-title "$TITLE"
+  rc=$?
+  [ "$rc" -eq 0 ] && exit 0
+  echo "[$NN] scrcpy ended by itself (exit $rc) at $(date +%H:%M:%S); reopening on the same tunnel"
+  [ $(( $(date +%s) - started )) -lt 10 ] && quick=$((quick + 1)) || quick=0
+  [ "$quick" -ge 5 ] && { echo "$NN keeps dropping. Check its Wi-Fi."; exit 1; }
+  attach || exit 1
+done

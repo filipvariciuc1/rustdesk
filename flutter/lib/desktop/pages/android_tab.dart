@@ -61,6 +61,7 @@ class AndroidSession {
   bool _shown = false;
   String _lastRect = '';
   Process? _proc;
+  bool _procAlive = false; // _proc has not ended yet
   Timer? _tick;
 
   /// The PIN pad panel. A lock screen's PIN pad is FLAG_SECURE: scrcpy shows
@@ -108,6 +109,18 @@ class AndroidSession {
 
     // A window left over from before (same title) is taken as it is.
     var hwnd = _find();
+    if (hwnd == 0 && _procAlive) {
+      // After a drop the launcher may still be up: a church tablet's
+      // (church-tablet.sh) reopens scrcpy on the same tunnel in about a
+      // second. Wait for that window instead of starting the chain again.
+      final end = DateTime.now().add(const Duration(seconds: 12));
+      while (hwnd == 0 && _procAlive && DateTime.now().isBefore(end)) {
+        await Future.delayed(const Duration(milliseconds: 100));
+        if (stale()) return;
+        hwnd = _find();
+      }
+      if (hwnd == 0) _proc?.kill();
+    }
     if (hwnd == 0) {
       final log = File('${Directory.systemTemp.path}\\rd-${device.id}.log');
       try {
@@ -124,10 +137,14 @@ class AndroidSession {
         return;
       }
       _proc = proc;
+      _procAlive = true;
       proc.stdout.drain<void>().catchError((_) {});
       proc.stderr.drain<void>().catchError((_) {});
       var exited = false;
-      proc.exitCode.then((_) => exited = true);
+      proc.exitCode.then((_) {
+        exited = true;
+        if (identical(_proc, proc)) _procAlive = false;
+      });
       final end = DateTime.now().add(Duration(seconds: device.timeout));
       while (hwnd == 0) {
         await Future.delayed(const Duration(milliseconds: 100));
@@ -211,6 +228,7 @@ class AndroidSession {
     }
     if (_retries >= _maxRetries) {
       _retries = 0;
+      if (_procAlive) _proc?.kill();
       _fail('$name disconnected.');
       return;
     }
@@ -224,8 +242,18 @@ class AndroidSession {
     note.value =
         '$name disconnected. Trying again ($_retries of $_maxRetries)...';
     phase.value = 'opening';
-    Future.delayed(const Duration(seconds: 2), () {
-      if (!_closed && gen == _gen) _start();
+    // A launcher that only ran scrcpy ends with it, within a moment. One
+    // still up 0.3 s later reopens by itself (church-tablet.sh): look for
+    // its window now. Else give the device 2 s before starting it all again.
+    Future.delayed(const Duration(milliseconds: 300), () {
+      if (_closed || gen != _gen) return;
+      if (_procAlive) {
+        _start();
+        return;
+      }
+      Future.delayed(const Duration(milliseconds: 1700), () {
+        if (!_closed && gen == _gen) _start();
+      });
     });
   }
 
