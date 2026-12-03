@@ -18,6 +18,7 @@ import 'dart:io';
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:ffi/ffi.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:win32/win32.dart' as win32;
 
@@ -611,12 +612,48 @@ class AndroidTabView extends StatelessWidget {
 
 /// A number pad laid out like Android's own lock screen pad. Each press goes
 /// to the device as a key event; only dots show here, never the digits.
-class _AndroidPinPad extends StatelessWidget {
+/// The PC keyboard works too: digits (top row or number pad), Backspace and
+/// Enter, while the pad has focus (it takes it when it opens or is clicked).
+class _AndroidPinPad extends StatefulWidget {
   final AndroidSession session;
 
   const _AndroidPinPad({required this.session});
 
+  @override
+  State<_AndroidPinPad> createState() => _AndroidPinPadState();
+}
+
+class _AndroidPinPadState extends State<_AndroidPinPad> {
+  final _focus = FocusNode(debugLabel: 'pin pad');
+
+  AndroidSession get session => widget.session;
+
   static const _keyW = 56.0, _keyH = 46.0, _gap = 8.0;
+
+  @override
+  void dispose() {
+    _focus.dispose();
+    super.dispose();
+  }
+
+  KeyEventResult _onKey(FocusNode _, KeyEvent e) {
+    if (e is! KeyDownEvent && e is! KeyRepeatEvent) return KeyEventResult.ignored;
+    final k = e.logicalKey;
+    if (k == LogicalKeyboardKey.backspace || k == LogicalKeyboardKey.delete) {
+      session.padPress('del');
+      return KeyEventResult.handled;
+    }
+    if (k == LogicalKeyboardKey.enter || k == LogicalKeyboardKey.numpadEnter) {
+      if (e is KeyDownEvent) session.padPress('ok');
+      return KeyEventResult.handled;
+    }
+    final c = e.character;
+    if (c != null && c.length == 1 && '0123456789'.contains(c)) {
+      session.padPress(c);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
 
   Widget _key(String k, Widget child) {
     return SizedBox(
@@ -651,9 +688,18 @@ class _AndroidPinPad extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     const width = _keyW * 3 + _gap * 2 + 24;
-    return Container(
+    return Focus(
+      focusNode: _focus,
+      autofocus: true,
+      onKeyEvent: _onKey,
+      child: Listener(
+      onPointerDown: (_) => _focus.requestFocus(),
+      child: Container(
       width: width,
       color: const Color(0xFF252525),
+      // The buttons never take focus: Enter must mean OK, not "press the
+      // button last clicked".
+      child: ExcludeFocus(
       child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
         child: Obx(() {
@@ -721,6 +767,9 @@ class _AndroidPinPad extends StatelessWidget {
           );
         }),
       ),
+      ),
+    ),
+    ),
     );
   }
 }
