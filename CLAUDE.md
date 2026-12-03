@@ -38,6 +38,14 @@
 - No Director tablet card: `scrcpy-church.sh 0` is untested.
 - A window screenshot of the fork (fastctl `get_screenshot`) shows a device tab empty: grab real screen pixels.
 - A force-killed fork leaves its scrcpy running: kill scrcpy too before a relaunch, or the next open adopts the old window.
+- A device at one fixed address needs no finder script: give `droid-open.sh` `tcp:<host:port>` as the finder (Casita TV). `*.sh` stays LF (`.gitattributes`).
+- A TV entry carries `--no-audio --no-power-on`: the card never wakes the TV and never takes its sound. Casita TV is a care-home bedroom TV: look only, never click its picture, never share a screenshot of it.
+- scrcpy resizes its own window when its first picture arrives or the device turns: `_sync()` compares the real window rect every tick (`_moved`), never only the last rect it asked for (else a 501x282 picture in the corner).
+- Android cards show no online dot (no real status yet) and their menu says plain "Connect": no id, no name.
+- `flutter build ... | tail` exits 0 on a failed build: read the output for `Build process failed` and check the time of `build/windows/x64/runner/Release/data/app.so`.
+- Never leave the fork topmost while opening a device tab: the new scrcpy window lands behind it.
+- A screen-pixel shot of the fork shows whatever window covers it: confirm the shot shows the fork before clicking.
+- A scrcpy whose parent is PhoneHub is Filip's own: never kill it.
 
 ## Seats (NUC) traps
 - RDP sessions are keyed per session id in `insert_session` (`src/flutter.rs`), never by peer id: keyed by peer id, a 2nd seat (Casier after Secretar) joined the 1st seat's session and never connected.

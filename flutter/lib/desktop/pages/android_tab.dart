@@ -178,6 +178,21 @@ class AndroidSession {
     phase.value = 'failed';
   }
 
+  /// scrcpy resizes its own window when its first picture arrives or the
+  /// device turns: true when the window is not where the tab put it.
+  bool _moved(int x, int y, int w, int h) {
+    final rc = calloc<win32.RECT>();
+    try {
+      if (win32.GetWindowRect(_hwnd, rc) == 0) return false;
+      return rc.ref.left != x ||
+          rc.ref.top != y ||
+          rc.ref.right - rc.ref.left != w ||
+          rc.ref.bottom - rc.ref.top != h;
+    } finally {
+      calloc.free(rc);
+    }
+  }
+
   /// Keeps the scrcpy window on top of the tab's page, or hidden.
   void _sync() {
     if (win32.IsWindow(_hwnd) == 0) {
@@ -223,7 +238,7 @@ class AndroidSession {
           _hwnd, keepZ ? 0 : above, x, y, w, h, keepZ ? 0x0074 : 0x0070);
       _shown = true;
       _lastRect = r;
-    } else if (r != _lastRect) {
+    } else if (r != _lastRect || _moved(x, y, w, h)) {
       // NOZORDER | NOACTIVATE
       win32.SetWindowPos(_hwnd, 0, x, y, w, h, 0x0014);
       _lastRect = r;

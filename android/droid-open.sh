@@ -6,7 +6,8 @@
 #   droid-open.sh <finder.sh> <window title> [extra scrcpy args...]
 #
 # <finder.sh> prints "SERIAL=<adb serial>" as its last line (the check-phone
-# finders: USB, then home LAN, then the relay). When no serial comes back, the
+# finders: USB, then home LAN, then the relay), or is "tcp:<host:port>" for a
+# device that always sits at one address. When no serial comes back, the
 # finder's last words go to stdout (the tab shows them) and this exits 1.
 set -u
 finder=${1:?usage: droid-open.sh <finder.sh> <title> [scrcpy args]}
@@ -14,7 +15,13 @@ title=${2:?usage: droid-open.sh <finder.sh> <title> [scrcpy args]}
 shift 2
 # The tab reads this file's last lines when the device cannot be reached.
 [ -n "${DROID_LOG:-}" ] && exec >"$DROID_LOG" 2>&1
-out=$(bash "$finder" 2>&1)
+case "$finder" in
+  tcp:*) # a device at a fixed address (a TV): "tcp:<host:port>" needs no finder script
+    addr=${finder#tcp:}
+    out=$(adb connect "$addr" 2>&1)
+    [ "$(adb -s "$addr" get-state 2>/dev/null | tr -d '\r')" = device ] && out="SERIAL=$addr" ;;
+  *) out=$(bash "$finder" 2>&1) ;;
+esac
 serial=$(printf '%s\n' "$out" | grep '^SERIAL=' | tail -1 | cut -d= -f2 | tr -d '\r')
 if [ -z "$serial" ]; then
   printf '%s\n' "$out" | grep -v '^SERIAL=' | tail -2

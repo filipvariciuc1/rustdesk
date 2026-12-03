@@ -193,7 +193,7 @@ class _PeerCardState extends State<_PeerCard>
                   child: Column(
                     children: [
                       Row(children: [
-                        getOnline(isPortrait ? 4 : 8, peer.online),
+                        if (widget.tab != PeerTabIndex.android) getOnline(isPortrait ? 4 : 8, peer.online),
                         Expanded(
                             child: Text(
                           peer.alias.isEmpty ? formatID(peer.id) : peer.alias,
@@ -375,7 +375,7 @@ class _PeerCardState extends State<_PeerCard>
                     children: [
                       Expanded(
                           child: Row(children: [
-                        getOnline(8, peer.online),
+                        if (widget.tab != PeerTabIndex.android) getOnline(8, peer.online),
                         Expanded(
                             child: Text(
                           peer.alias.isEmpty ? formatID(peer.id) : peer.alias,
@@ -693,7 +693,7 @@ abstract class BasePeerCard extends StatelessWidget {
       context,
       peer.alias.isEmpty
           ? translate('Connect')
-          : '${translate('Connect')} ${peer.id}',
+          : tab == PeerTabIndex.android ? translate('Connect') : '${translate('Connect')} ${peer.id}',
     );
   }
 
