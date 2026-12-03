@@ -44,7 +44,14 @@ class AndroidSession {
   /// What to tell the person when it failed.
   final why = ''.obs;
 
+  /// Shown while it opens again by itself after a drop; empty on a first open.
+  final note = ''.obs;
+
   String get name => device.name;
+
+  static const _maxRetries = 2;
+  int _retries = 0; // drops in a row it already reopened after
+  DateTime? _shownAt;
 
   int _tab = 0; // the tab window
   int _view = 0; // its Flutter view (client coords of the page)
@@ -70,6 +77,8 @@ class AndroidSession {
 
   void retry() {
     if (_closed || phase.value != 'failed') return;
+    _retries = 0;
+    note.value = '';
     _start();
   }
 
@@ -142,6 +151,7 @@ class AndroidSession {
     _shown = false;
     _lastRect = '';
     phase.value = 'shown';
+    _shownAt = DateTime.now();
     _tick?.cancel();
     _tick = Timer.periodic(const Duration(milliseconds: 16), (_) => _sync());
   }
@@ -178,6 +188,36 @@ class AndroidSession {
     phase.value = 'failed';
   }
 
+  /// scrcpy ended by itself: cable pulled, Wi-Fi gone, device off, or the
+  /// device's video encoder stumbled (a TV does, right after a close). Opens
+  /// it again by itself, [_maxRetries] times in a row at most, and says so;
+  /// after that the person gets the reason and a "Try again" button.
+  void _dropped() {
+    final at = _shownAt;
+    if (at != null &&
+        DateTime.now().difference(at) > const Duration(seconds: 15)) {
+      _retries = 0; // it had been working: this is a new drop, not a loop
+    }
+    if (_retries >= _maxRetries) {
+      _retries = 0;
+      _fail('$name disconnected.');
+      return;
+    }
+    _retries++;
+    debugPrint('[android $name] dropped, retry $_retries of $_maxRetries');
+    _tick?.cancel();
+    _tick = null;
+    _hwnd = 0;
+    _shown = false;
+    final gen = ++_gen;
+    note.value =
+        '$name disconnected. Trying again ($_retries of $_maxRetries)...';
+    phase.value = 'opening';
+    Future.delayed(const Duration(seconds: 2), () {
+      if (!_closed && gen == _gen) _start();
+    });
+  }
+
   /// scrcpy resizes its own window when its first picture arrives or the
   /// device turns: true when the window is not where the tab put it.
   bool _moved(int x, int y, int w, int h) {
@@ -196,8 +236,7 @@ class AndroidSession {
   /// Keeps the scrcpy window on top of the tab's page, or hidden.
   void _sync() {
     if (win32.IsWindow(_hwnd) == 0) {
-      // scrcpy ended by itself: cable pulled, Wi-Fi gone, device off.
-      _fail('$name disconnected.');
+      _dropped();
       return;
     }
     final ctx = viewKey.currentContext;
@@ -351,7 +390,12 @@ class AndroidTabView extends StatelessWidget {
                 height: 28,
                 child: CircularProgressIndicator(strokeWidth: 3)),
             const SizedBox(height: 14),
-            Text('Opening ${session.name}...', style: style),
+            Text(
+                session.note.value.isEmpty
+                    ? 'Opening ${session.name}...'
+                    : session.note.value,
+                textAlign: TextAlign.center,
+                style: style),
           ],
         );
       }),

@@ -41,6 +41,7 @@
 - A device at one fixed address needs no finder script: give `droid-open.sh` `tcp:<host:port>` as the finder (Casita TV). `*.sh` stays LF (`.gitattributes`).
 - A TV entry carries `--no-audio --no-power-on`: the card never wakes the TV and never takes its sound. Casita TV is a care-home bedroom TV: look only, never click its picture, never share a screenshot of it.
 - scrcpy resizes its own window when its first picture arrives or the device turns: `_sync()` compares the real window rect every tick (`_moved`), never only the last rect it asked for (else a 501x282 picture in the corner).
+- A device tab whose scrcpy ends by itself reopens by itself twice (`_dropped`, message "<name> disconnected. Trying again (1 of 2)..."), then shows "Try again". Test it by killing that tab's scrcpy. The Casita TV's encoder throws `IllegalStateException` on a fast reopen; scrcpy 4.1 usually recovers at `-m1280`.
 - Android cards show no online dot (no real status yet) and their menu says plain "Connect": no id, no name.
 - `flutter build ... | tail` exits 0 on a failed build: read the output for `Build process failed` and check the time of `build/windows/x64/runner/Release/data/app.so`.
 - Never leave the fork topmost while opening a device tab: the new scrcpy window lands behind it.
