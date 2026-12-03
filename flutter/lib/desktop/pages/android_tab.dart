@@ -63,6 +63,17 @@ class AndroidSession {
   Process? _proc;
   Timer? _tick;
 
+  /// The PIN pad panel. A lock screen's PIN pad is FLAG_SECURE: scrcpy shows
+  /// it black, so the fork draws its own pad and sends each press as a key
+  /// event (android/droid-pin.sh). The PIN is never kept: only a dot count.
+  final padOpen = false.obs;
+  final padDots = 0.obs;
+  final padNote = ''.obs;
+  final padError = false.obs;
+  final padBusy = false.obs;
+  final List<String> _padQueue = [];
+  bool _padSending = false;
+
   AndroidSession._(this.key, this.device, this.windowId, this.selected);
 
   static AndroidSession open(String key, AndroidDevice device,
@@ -334,6 +345,130 @@ class AndroidSession {
     });
   }
 
+  /// adb serials to try, in order. A church tablet's tab forwards its adb to
+  /// 127.0.0.1:(15500 + NN) (scrcpy-church.sh); other cards list theirs.
+  List<String> get _padSerials {
+    final c = device.command;
+    for (var i = 0; i < c.length - 1; i++) {
+      if (c[i].endsWith('church-tablet.sh')) {
+        final n = int.tryParse(c[i + 1]);
+        if (n != null) return ['127.0.0.1:${15500 + n}'];
+      }
+    }
+    return device.serials;
+  }
+
+  /// droid-pin.sh sits next to the card's own script.
+  String? get _padScript {
+    for (final a in device.command) {
+      if (a.endsWith('church-tablet.sh') || a.endsWith('droid-open.sh')) {
+        return '${a.substring(0, a.lastIndexOf(RegExp(r'[\\/]')) + 1)}droid-pin.sh';
+      }
+    }
+    return null;
+  }
+
+  bool get hasPad => _padScript != null;
+
+  /// Runs droid-pin.sh; null when it worked, else what to tell the person.
+  /// An "OK" last line means it worked (conhost --headless drops the exit
+  /// code); words after "OK" go to [padNote].
+  Future<String?> _padRun(List<String> args) async {
+    final script = _padScript;
+    if (script == null) return 'This device has no PIN pad.';
+    final first = device.command.first;
+    final bash = first.toLowerCase().endsWith('bash.exe') ? first : 'bash.exe';
+    final log = File('${Directory.systemTemp.path}\\rd-pin-${device.id}.log');
+    try {
+      if (log.existsSync()) log.deleteSync();
+    } catch (_) {}
+    try {
+      final p = await Process.start(
+          'conhost.exe', ['--headless', bash, script, ...args],
+          environment: {'DROID_LOG': log.path});
+      p.stdout.drain<void>().catchError((_) {});
+      p.stderr.drain<void>().catchError((_) {});
+      await p.exitCode.timeout(const Duration(seconds: 20), onTimeout: () {
+        p.kill();
+        return -1;
+      });
+    } catch (e) {
+      return 'Could not send: $e';
+    }
+    var last = '';
+    try {
+      final lines = log
+          .readAsLinesSync()
+          .map((l) => l.trim())
+          .where((l) => l.isNotEmpty)
+          .toList();
+      if (lines.isNotEmpty) last = lines.last;
+    } catch (_) {}
+    if (last == 'OK' || last.startsWith('OK ')) {
+      final words = last.substring(2).trim();
+      if (words.isNotEmpty) padNote.value = words;
+      return null;
+    }
+    return last.isEmpty ? 'It did not answer. Try again.' : last;
+  }
+
+  /// Wakes the device and swipes up to its lock screen's PIN pad.
+  Future<void> padShow() async {
+    if (padBusy.value) return;
+    padBusy.value = true;
+    padError.value = false;
+    padNote.value = 'Waking it up...';
+    padDots.value = 0;
+    final err = await _padRun(['show', ..._padSerials]);
+    padBusy.value = false;
+    if (err != null) {
+      padNote.value = err;
+      padError.value = true;
+    }
+  }
+
+  /// One press: 0-9, del or ok. Presses queue up and go out in order.
+  void padPress(String k) {
+    if (k == 'del') {
+      if (padDots.value > 0) padDots.value--;
+    } else if (k == 'ok') {
+      padDots.value = 0;
+    } else {
+      padDots.value++;
+    }
+    _padQueue.add(k);
+    _padDrain();
+  }
+
+  Future<void> _padDrain() async {
+    if (_padSending) return;
+    _padSending = true;
+    while (_padQueue.isNotEmpty && !_closed) {
+      final keys = List.of(_padQueue);
+      _padQueue.clear();
+      final err = await _padRun(['keys', ...keys, '--', ..._padSerials]);
+      if (err != null) {
+        _padQueue.clear();
+        padDots.value = 0;
+        padNote.value = err;
+        padError.value = true;
+        break;
+      }
+      if (padError.value) {
+        padError.value = false;
+        padNote.value = '';
+      }
+    }
+    _padSending = false;
+  }
+
+  void padToggle() {
+    padOpen.value = !padOpen.value;
+    padDots.value = 0;
+    padNote.value = '';
+    padError.value = false;
+  }
+
   void close() {
     if (_closed) return;
     _closed = true;
@@ -361,6 +496,49 @@ class AndroidTabView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // The picture (scrcpy's window) sits over the viewKey box only, so the
+    // bar and the pad live outside it: the box shrinks when the pad opens.
+    return Obx(() {
+      final shown = session.phase.value == 'shown' && session.hasPad;
+      final pad = shown && session.padOpen.value;
+      return Column(
+        children: [
+          if (shown) _bar(pad),
+          Expanded(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(child: _picture()),
+                if (pad) _AndroidPinPad(session: session),
+              ],
+            ),
+          ),
+        ],
+      );
+    });
+  }
+
+  Widget _bar(bool pad) {
+    return Container(
+      height: 32,
+      color: const Color(0xFF252525),
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      alignment: Alignment.centerRight,
+      child: TextButton.icon(
+        onPressed: session.padToggle,
+        style: TextButton.styleFrom(
+          foregroundColor: pad ? Colors.white : Colors.white70,
+          backgroundColor: pad ? const Color(0xFF3A3A3A) : null,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          minimumSize: const Size(0, 26),
+        ),
+        icon: const Icon(Icons.dialpad, size: 16),
+        label: const Text('PIN pad', style: TextStyle(fontSize: 13)),
+      ),
+    );
+  }
+
+  Widget _picture() {
     return Container(
       key: session.viewKey,
       color: const Color(0xFF1E1E1E),
@@ -399,6 +577,122 @@ class AndroidTabView extends StatelessWidget {
           ],
         );
       }),
+    );
+  }
+}
+
+/// A number pad laid out like Android's own lock screen pad. Each press goes
+/// to the device as a key event; only dots show here, never the digits.
+class _AndroidPinPad extends StatelessWidget {
+  final AndroidSession session;
+
+  const _AndroidPinPad({required this.session});
+
+  static const _keyW = 56.0, _keyH = 46.0, _gap = 8.0;
+
+  Widget _key(String k, Widget child) {
+    return SizedBox(
+      width: _keyW,
+      height: _keyH,
+      child: TextButton(
+        onPressed: () => session.padPress(k),
+        style: TextButton.styleFrom(
+          foregroundColor: Colors.white,
+          backgroundColor: const Color(0xFF353535),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+          padding: EdgeInsets.zero,
+        ),
+        child: child,
+      ),
+    );
+  }
+
+  Widget _digit(String d) =>
+      _key(d, Text(d, style: const TextStyle(fontSize: 20)));
+
+  Widget _row(List<Widget> keys) => Padding(
+        padding: const EdgeInsets.only(bottom: _gap),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [keys[0], const SizedBox(width: _gap), keys[1],
+            const SizedBox(width: _gap), keys[2]],
+        ),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    const width = _keyW * 3 + _gap * 2 + 24;
+    return Container(
+      width: width,
+      color: const Color(0xFF252525),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+        child: Obx(() {
+          final busy = session.padBusy.value;
+          final note = session.padNote.value;
+          final err = session.padError.value;
+          final dots = session.padDots.value;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              OutlinedButton(
+                onPressed: busy ? null : session.padShow,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.white,
+                  side: const BorderSide(color: Color(0xFF5A5A5A)),
+                  minimumSize: const Size(0, 36),
+                ),
+                child: const Text('Open lock screen'),
+              ),
+              const SizedBox(height: 8),
+              // Fixed height: the keys must not move when the note changes.
+              SizedBox(
+                height: 50,
+                child: Text(
+                  note.isNotEmpty
+                      ? note
+                      : 'The PIN screen shows black here, '
+                          'but your presses still reach it.',
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                      fontSize: 12,
+                      color: err ? const Color(0xFFFF8A80) : Colors.white60),
+                ),
+              ),
+              SizedBox(
+                height: 34,
+                child: Center(
+                  child: Text(
+                    '\u25CF' * dots,
+                    style: const TextStyle(
+                        color: Colors.white, fontSize: 14, letterSpacing: 6),
+                  ),
+                ),
+              ),
+              Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _row([_digit('1'), _digit('2'), _digit('3')]),
+                    _row([_digit('4'), _digit('5'), _digit('6')]),
+                    _row([_digit('7'), _digit('8'), _digit('9')]),
+                    _row([
+                      Tooltip(
+                          message: 'Delete',
+                          child: _key('del',
+                              const Icon(Icons.backspace_outlined, size: 20))),
+                      _digit('0'),
+                      _key('ok', const Text('OK', style: TextStyle(fontSize: 16))),
+                    ]),
+                  ],
+                ),
+              ),
+            ],
+          );
+        }),
+      ),
     );
   }
 }
