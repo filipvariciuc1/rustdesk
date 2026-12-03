@@ -77,7 +77,12 @@ class ChurchPower {
 
   /// Seat cards are asked about as their real PC, so they show its online dot.
   static List<String> onlineQueryIds(Iterable<String> ids) =>
-      ids.map(realId).toSet().toList(growable: false);
+      ids
+          // Android device cards are not RustDesk peers: never ask about them.
+          .where((id) => !id.startsWith('android-'))
+          .map(realId)
+          .toSet()
+          .toList(growable: false);
 
   /// Adds the seat cards to Favorites once, on Windows (RDP needs mstsc),
   /// when this device knows the PC they live on.

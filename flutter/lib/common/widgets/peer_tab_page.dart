@@ -68,6 +68,7 @@ class _PeerTabPageState extends State<PeerTabPage>
       ),
       ({dynamic hint}) => gFFI.groupModel.pull(force: hint == null),
     ),
+    _TabEntry(AndroidPeersView(menuPadding: _menuPadding())),
   ];
   RelativeRect? mobileTabContextMenuPos;
 

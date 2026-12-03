@@ -11,6 +11,8 @@ import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/desktop/pages/computers_tab.dart';
+import 'package:flutter_hbb/common/church_android.dart';
+import 'package:flutter_hbb/desktop/pages/android_tab.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
 import 'package:flutter_hbb/desktop/pages/remote_page.dart';
 import 'package:flutter_hbb/desktop/pages/seat_rdp_tab.dart';
@@ -74,6 +76,11 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
         if (isSeatTabKey(id)) {
           WindowController.fromWindowId(params['windowId']).setTitle(
               SeatRdpSession.all[id]?.name ?? getWindowName());
+          return;
+        }
+        if (isAndroidTabKey(id)) {
+          WindowController.fromWindowId(params['windowId']).setTitle(
+              AndroidSession.all[id]?.name ?? getWindowName());
           return;
         }
         if (id == kComputersTabKey) {
@@ -232,7 +239,8 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
         pageViewBuilder: (pageView) => pageView,
         labelGetter: DesktopTab.tablabelGetter,
         tabBuilder: (key, icon, label, themeConf) => key == kComputersTabKey ||
-                isSeatTabKey(key)
+                isSeatTabKey(key) ||
+                isAndroidTabKey(key)
             ? Row(mainAxisAlignment: MainAxisAlignment.center, children: [icon, label])
             : Obx(() {
           final connectionType = ConnectionTypeState.find(key);
@@ -449,6 +457,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
 
   void onRemoveId(String id) async {
     SeatRdpSession.all[id]?.close();
+    AndroidSession.all[id]?.close();
     if (tabController.state.value.tabs.isEmpty) {
       // Keep calling until the window status is hidden.
       //
@@ -477,6 +486,37 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
 
   int windowId() {
     return widget.params["windowId"];
+  }
+
+  // An Android device card (phone, tablet): its screen (scrcpy), in a tab.
+  Future<String> _openAndroidTab(Map<String, dynamic> args) async {
+    final d = ChurchAndroid.deviceFor(args['id']);
+    if (d == null) return '';
+    final key = '$kAndroidTabPrefix${d.id}';
+    if (!tabController.jumpToByKey(key)) {
+      final session = AndroidSession.open(key, d,
+          windowId: windowId(),
+          selected: () =>
+              tabController.state.value.selectedTabInfo.key == key);
+      tabController.add(TabInfo(
+        key: key,
+        label: d.name,
+        selectedIcon: Icons.phone_android,
+        unselectedIcon: Icons.phone_android_outlined,
+        onTabCloseButton: () => tabController.closeBy(key),
+        page: AndroidTabView(key: ValueKey(key), session: session),
+      ));
+      // Same as a picked PC: the device replaces the New tab it came from.
+      Future.delayed(const Duration(milliseconds: 400), () {
+        final keys = tabController.state.value.tabs.map((t) => t.key);
+        if (keys.contains(kComputersTabKey) && keys.contains(key)) {
+          tabController.closeBy(kComputersTabKey);
+        }
+      });
+    }
+    _update_remote_count();
+    windowOnTop(windowId());
+    return 'ok';
   }
 
   // A seat card (Casier / Secretar): its Remote Desktop, in a tab.
@@ -617,6 +657,8 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
       });
     } else if (call.method == kWindowOpenSeatTab) {
       return await _openSeatTab(jsonDecode(call.arguments));
+    } else if (call.method == kWindowOpenAndroidTab) {
+      return await _openAndroidTab(jsonDecode(call.arguments));
     } else if (call.method == kWindowDisableGrabKeyboard) {
       // ???
     } else if (call.method == "onDestroy") {

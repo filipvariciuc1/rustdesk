@@ -17,6 +17,7 @@ import '../../common.dart';
 import '../../models/peer_model.dart';
 import '../../models/platform_model.dart';
 import 'peer_card.dart';
+import '../church_android.dart';
 import '../church_power.dart';
 
 typedef PeerFilter = bool Function(Peer peer);
@@ -442,6 +443,9 @@ abstract class BasePeersView extends StatelessWidget {
       case PeerTabIndex.group:
         peers = gFFI.groupModel.peersModel;
         break;
+      case PeerTabIndex.android:
+        peers = ChurchAndroid.peersModel;
+        break;
     }
     return _PeersView(
         peers: peers,
@@ -487,6 +491,26 @@ class FavoritePeersView extends BasePeersView {
   Widget build(BuildContext context) {
     final widget = super.build(context);
     bind.mainLoadFavPeers();
+    return widget;
+  }
+}
+
+class AndroidPeersView extends BasePeersView {
+  AndroidPeersView(
+      {Key? key, EdgeInsets? menuPadding, ScrollController? scrollController})
+      : super(
+          key: key,
+          peerTabIndex: PeerTabIndex.android,
+          peerCardBuilder: (Peer peer) => AndroidPeerCard(
+            peer: peer,
+            menuPadding: menuPadding,
+          ),
+        );
+
+  @override
+  Widget build(BuildContext context) {
+    final widget = super.build(context);
+    ChurchAndroid.refreshPeers();
     return widget;
   }
 }

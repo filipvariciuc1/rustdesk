@@ -1,0 +1,345 @@
+// An Android device card (phone, tablet) shows its live screen inside a tab of
+// the remote window, like the seat tabs.
+//
+// The picture is scrcpy's own window. The device's command (see
+// common/church_android.dart) starts scrcpy with a known window title; this
+// tab finds that window, strips its border, makes the tab window its owner
+// (so it stays above the tab and follows minimize), and keeps it on top of the
+// tab's page: same place, same size, hidden when the tab is not showing.
+//
+// It is an owned popup, never a child window: Flutter paints over children.
+//
+// The session lives here, not in the page's State: tab pages can be disposed
+// on tab switch.
+import 'dart:async';
+import 'dart:ffi' hide Size;
+import 'dart:io';
+
+import 'package:desktop_multi_window/desktop_multi_window.dart';
+import 'package:ffi/ffi.dart';
+import 'package:flutter/material.dart';
+import 'package:get/get.dart';
+import 'package:win32/win32.dart' as win32;
+
+import '../../common.dart';
+import '../../common/church_android.dart';
+
+const kAndroidTabPrefix = 'android:';
+
+bool isAndroidTabKey(String key) => key.startsWith(kAndroidTabPrefix);
+
+class AndroidSession {
+  static final Map<String, AndroidSession> all = {};
+  static final Map<int, int> _hwndByWindow = {};
+
+  final String key;
+  final AndroidDevice device;
+  final int windowId;
+  final bool Function() selected;
+  final viewKey = GlobalKey();
+
+  /// opening, shown, failed.
+  final phase = 'opening'.obs;
+
+  /// What to tell the person when it failed.
+  final why = ''.obs;
+
+  String get name => device.name;
+
+  int _tab = 0; // the tab window
+  int _view = 0; // its Flutter view (client coords of the page)
+  int _hwnd = 0; // the scrcpy window
+  int _gen = 0; // bumps on retry and close: an older start gives up
+  bool _closed = false;
+  bool _shown = false;
+  String _lastRect = '';
+  Process? _proc;
+  Timer? _tick;
+
+  AndroidSession._(this.key, this.device, this.windowId, this.selected);
+
+  static AndroidSession open(String key, AndroidDevice device,
+      {required int windowId, required bool Function() selected}) {
+    final old = all[key];
+    if (old != null) return old;
+    final s = AndroidSession._(key, device, windowId, selected);
+    all[key] = s;
+    s._start();
+    return s;
+  }
+
+  void retry() {
+    if (_closed || phase.value != 'failed') return;
+    _start();
+  }
+
+  Future<void> _start() async {
+    final gen = ++_gen;
+    bool stale() => _closed || gen != _gen;
+    phase.value = 'opening';
+    why.value = '';
+    _tab = await _windowHwnd();
+    if (stale()) return;
+    if (_tab == 0) return _fail('Could not find the RustDesk window.');
+    final cls = 'FLUTTERVIEW'.toNativeUtf16();
+    _view = win32.FindWindowEx(_tab, 0, cls, nullptr);
+    calloc.free(cls);
+    if (_view == 0) _view = _tab;
+
+    // A window left over from before (same title) is taken as it is.
+    var hwnd = _find();
+    if (hwnd == 0) {
+      final log = File('${Directory.systemTemp.path}\\rd-${device.id}.log');
+      try {
+        if (log.existsSync()) log.deleteSync();
+      } catch (_) {}
+      final Process proc;
+      try {
+        // conhost --headless: no console window for bash, adb or scrcpy.
+        proc = await Process.start(
+            'conhost.exe', ['--headless', ...device.command],
+            environment: {'DROID_LOG': log.path});
+      } catch (e) {
+        if (!stale()) _fail('Could not start it: $e');
+        return;
+      }
+      _proc = proc;
+      proc.stdout.drain<void>().catchError((_) {});
+      proc.stderr.drain<void>().catchError((_) {});
+      var exited = false;
+      proc.exitCode.then((_) => exited = true);
+      final end = DateTime.now().add(Duration(seconds: device.timeout));
+      while (hwnd == 0) {
+        await Future.delayed(const Duration(milliseconds: 100));
+        hwnd = _find();
+        if (hwnd != 0) break;
+        if (exited) {
+          if (!stale()) _fail(_logTail(log));
+          return;
+        }
+        if (DateTime.now().isAfter(end)) {
+          proc.kill();
+          if (!stale()) {
+            _fail('$name did not answer in ${device.timeout} seconds.');
+          }
+          return;
+        }
+      }
+    }
+    if (stale()) {
+      // Closed while it was still opening: the window goes too.
+      _closeWindow(hwnd);
+      return;
+    }
+    _hwnd = hwnd;
+    win32.ShowWindow(hwnd, 0 /* SW_HIDE */);
+    // WS_POPUP | WS_CLIPCHILDREN: no border, no title bar.
+    win32.SetWindowLongPtr(hwnd, -16 /* GWL_STYLE */, 0x82000000);
+    // WS_EX_TOOLWINDOW: no taskbar button of its own.
+    win32.SetWindowLongPtr(hwnd, -20 /* GWL_EXSTYLE */,
+        win32.GetWindowLongPtr(hwnd, -20) | 0x80);
+    win32.SetWindowLongPtr(hwnd, -8 /* GWLP_HWNDPARENT: the owner */, _tab);
+    _shown = false;
+    _lastRect = '';
+    phase.value = 'shown';
+    _tick?.cancel();
+    _tick = Timer.periodic(const Duration(milliseconds: 16), (_) => _sync());
+  }
+
+  int _find() {
+    final p = device.title.toNativeUtf16();
+    try {
+      return win32.FindWindow(nullptr, p);
+    } finally {
+      calloc.free(p);
+    }
+  }
+
+  String _logTail(File log) {
+    try {
+      final lines = log
+          .readAsLinesSync()
+          .map((l) => l.trim())
+          .where((l) => l.isNotEmpty)
+          .toList();
+      if (lines.isNotEmpty) {
+        return lines.skip(lines.length > 2 ? lines.length - 2 : 0).join('\n');
+      }
+    } catch (_) {}
+    return 'Could not reach $name.';
+  }
+
+  void _fail(String reason) {
+    debugPrint('[android $name] failed: $reason');
+    _tick?.cancel();
+    _tick = null;
+    _hwnd = 0;
+    why.value = reason;
+    phase.value = 'failed';
+  }
+
+  /// Keeps the scrcpy window on top of the tab's page, or hidden.
+  void _sync() {
+    if (win32.IsWindow(_hwnd) == 0) {
+      // scrcpy ended by itself: cable pulled, Wi-Fi gone, device off.
+      _fail('$name disconnected.');
+      return;
+    }
+    final ctx = viewKey.currentContext;
+    final box = ctx?.findRenderObject() as RenderBox?;
+    var visible = false;
+    try {
+      visible = selected() &&
+          box != null &&
+          box.attached &&
+          box.hasSize &&
+          win32.IsWindowVisible(_tab) != 0 &&
+          win32.IsIconic(_tab) == 0;
+    } catch (_) {}
+    if (!visible) {
+      if (_shown) {
+        win32.ShowWindow(_hwnd, 0 /* SW_HIDE */);
+        _shown = false;
+      }
+      return;
+    }
+    final dpr = View.of(ctx!).devicePixelRatio;
+    final o = box!.localToGlobal(Offset.zero);
+    final pt = calloc<win32.POINT>();
+    pt.ref.x = (o.dx * dpr).round();
+    pt.ref.y = (o.dy * dpr).round();
+    win32.ClientToScreen(_view, pt);
+    final x = pt.ref.x, y = pt.ref.y;
+    calloc.free(pt);
+    final w = (box.size.width * dpr).round();
+    final h = (box.size.height * dpr).round();
+    final r = '$x $y $w $h';
+    if (!_shown) {
+      // Put it right above the tab window, not above everything else.
+      final above = win32.GetWindow(_tab, 3 /* GW_HWNDPREV */);
+      final keepZ = above == _hwnd;
+      // NOACTIVATE | FRAMECHANGED | SHOWWINDOW (| NOZORDER)
+      win32.SetWindowPos(
+          _hwnd, keepZ ? 0 : above, x, y, w, h, keepZ ? 0x0074 : 0x0070);
+      _shown = true;
+      _lastRect = r;
+    } else if (r != _lastRect) {
+      // NOZORDER | NOACTIVATE
+      win32.SetWindowPos(_hwnd, 0, x, y, w, h, 0x0014);
+      _lastRect = r;
+    }
+  }
+
+  /// The tab window's HWND: give it a unique title for a moment and look it
+  /// up. Adding the tab also sets the title, so the marker is set again for up
+  /// to 3 rounds.
+  Future<int> _windowHwnd() async {
+    final cached = _hwndByWindow[windowId];
+    if (cached != null && win32.IsWindow(cached) != 0) return cached;
+    final wc = WindowController.fromWindowId(windowId);
+    final marker = 'droidview-${DateTime.now().microsecondsSinceEpoch}';
+    var hwnd = 0;
+    final p = marker.toNativeUtf16();
+    try {
+      for (var round = 0; round < 3 && hwnd == 0; round++) {
+        await wc.setTitle(marker);
+        for (var i = 0; i < 10 && hwnd == 0; i++) {
+          hwnd = win32.FindWindow(nullptr, p);
+          if (hwnd == 0) {
+            await Future.delayed(const Duration(milliseconds: 50));
+          }
+        }
+      }
+    } finally {
+      calloc.free(p);
+    }
+    var mine = false;
+    try {
+      mine = selected();
+    } catch (_) {}
+    await wc.setTitle(mine ? name : getWindowName());
+    if (hwnd != 0) _hwndByWindow[windowId] = hwnd;
+    return hwnd;
+  }
+
+  /// Asks the window to close; ends its program 2 s later if it is still up.
+  void _closeWindow(int hwnd) {
+    if (hwnd == 0 || win32.IsWindow(hwnd) == 0) return;
+    win32.ShowWindow(hwnd, 0 /* SW_HIDE */);
+    win32.PostMessage(hwnd, 0x0010 /* WM_CLOSE */, 0, 0);
+    Future.delayed(const Duration(seconds: 2), () {
+      if (win32.IsWindow(hwnd) == 0) return;
+      final pid = calloc<Uint32>();
+      win32.GetWindowThreadProcessId(hwnd, pid);
+      final h = win32.OpenProcess(0x0001 /* PROCESS_TERMINATE */, 0, pid.value);
+      calloc.free(pid);
+      if (h != 0) {
+        win32.TerminateProcess(h, 1);
+        win32.CloseHandle(h);
+      }
+    });
+  }
+
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    _gen++;
+    all.remove(key);
+    _tick?.cancel();
+    _tick = null;
+    final proc = _proc;
+    if (_hwnd != 0) {
+      _closeWindow(_hwnd);
+      _hwnd = 0;
+      // scrcpy gone = bash gone = conhost gone. If not, end it.
+      Future.delayed(const Duration(seconds: 4), () => proc?.kill());
+    } else {
+      // Still opening: stop the launcher; _start closes a late window.
+      proc?.kill();
+    }
+  }
+}
+
+class AndroidTabView extends StatelessWidget {
+  final AndroidSession session;
+
+  const AndroidTabView({Key? key, required this.session}) : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: session.viewKey,
+      color: const Color(0xFF1E1E1E),
+      alignment: Alignment.center,
+      child: Obx(() {
+        final phase = session.phase.value;
+        const style = TextStyle(color: Colors.white70, fontSize: 14);
+        if (phase == 'failed') {
+          final why = session.why.value;
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(why.isEmpty ? 'Could not open ${session.name}.' : why,
+                  textAlign: TextAlign.center, style: style),
+              const SizedBox(height: 14),
+              TextButton(
+                  onPressed: session.retry, child: const Text('Try again')),
+            ],
+          );
+        }
+        if (phase == 'shown') return const SizedBox.shrink();
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(
+                width: 28,
+                height: 28,
+                child: CircularProgressIndicator(strokeWidth: 3)),
+            const SizedBox(height: 14),
+            Text('Opening ${session.name}...', style: style),
+          ],
+        );
+      }),
+    );
+  }
+}

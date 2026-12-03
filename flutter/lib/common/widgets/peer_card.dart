@@ -952,6 +952,8 @@ abstract class BasePeerCard extends StatelessWidget {
               break;
             case PeerTabIndex.group:
               break;
+            case PeerTabIndex.android:
+              break;
           }
           if (tab != PeerTabIndex.ab) {
             showToast(translate('Successful'));
@@ -1167,6 +1169,24 @@ class FavoritePeerCard extends BasePeerCard {
   @protected
   @override
   void _update() => bind.mainLoadFavPeers();
+}
+
+class AndroidPeerCard extends BasePeerCard {
+  AndroidPeerCard({required Peer peer, EdgeInsets? menuPadding, Key? key})
+      : super(
+            peer: peer,
+            tab: PeerTabIndex.android,
+            menuPadding: menuPadding,
+            key: key);
+
+  @override
+  Future<List<MenuEntryBase<String>>> _buildMenuItems(
+          BuildContext context) async =>
+      [_connectAction(context)];
+
+  @protected
+  @override
+  void _update() {}
 }
 
 class DiscoveredPeerCard extends BasePeerCard {

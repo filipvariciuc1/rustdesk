@@ -6,6 +6,7 @@ import 'package:auto_size_text/auto_size_text.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/church_android.dart';
 import 'package:flutter_hbb/common/church_power.dart';
 import 'package:flutter_hbb/common/widgets/animated_rotation_widget.dart';
 import 'package:flutter_hbb/common/widgets/custom_password.dart';
@@ -756,6 +757,14 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     });
     Get.put<RxBool>(svcStopped, tag: 'stop-service');
     if (!widget.asTab) _initMainWindowHooks();
+    // Test switch: CHURCH_TEST_ANDROID=<device id> opens that device's tab.
+    final testDroid = Platform.environment['CHURCH_TEST_ANDROID'];
+    if (!widget.asTab && testDroid != null) {
+      Future.delayed(const Duration(seconds: 3), () {
+        final d = ChurchAndroid.deviceFor(testDroid);
+        if (d != null) ChurchAndroid.openTab(d);
+      });
+    }
 
     if (bind.isIncomingOnly()) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -816,7 +825,8 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       } else if (call.method == kWindowEventHide) {
         await rustDeskWinManager.unregisterActiveWindow(call.arguments['id']);
       } else if (call.method == kWindowConnect &&
-          ChurchPower.seatFor(call.arguments['id']) != null) {
+          (ChurchPower.seatFor(call.arguments['id']) != null ||
+              ChurchAndroid.deviceFor(call.arguments['id']) != null)) {
         // A seat card from a tab window: connect() opens it as a tab.
         await connect(context, call.arguments['id'], isRDP: true);
       } else if (call.method == kWindowConnect) {

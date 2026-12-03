@@ -40,6 +40,7 @@ import 'desktop/pages/view_camera_page.dart' as desktop_view_camera;
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
 import 'models/model.dart';
 import 'models/platform_model.dart';
+import 'common/church_android.dart';
 import 'common/church_power.dart';
 import 'desktop/pages/computers_tab.dart';
 
@@ -2632,6 +2633,28 @@ connect(BuildContext context, String id,
     } catch (_) {}
   }
   id = id.replaceAll(' ', '');
+  // An Android device card: its screen opens as a tab. Like a seat, the tab
+  // is opened by the main window.
+  final droid = ChurchAndroid.deviceFor(id);
+  if (droid != null) {
+    if (isDesktop && desktopType != DesktopType.main) {
+      await rustDeskWinManager.call(WindowType.Main, kWindowConnect, {
+        'id': droid.id,
+        'isFileTransfer': false,
+        'isViewCamera': false,
+        'isTerminal': false,
+        'isTcpTunneling': false,
+        'isRDP': true,
+        'forceRelay': forceRelay,
+        'loginMethod': '',
+      });
+    } else if (isDesktop) {
+      if (!await ChurchAndroid.openTab(droid)) {
+        showToast('Could not open ${droid.name}.');
+      }
+    }
+    return;
+  }
   final seat = ChurchPower.seatFor(id);
   // Both seats tunnel to the same NUC peer, so their tunnel tabs are keyed
   // by seat, never by peer id (else the second seat is dropped as a dup).

@@ -18,6 +18,10 @@ const kWindowForwardEvent = 'church_forward_event';
 // rdp-view control port ('open' if that tab is already live).
 const kWindowOpenSeatTab = 'church_open_seat_tab';
 
+// Main -> tab window: open an Android device's screen as a tab ({'id': ..}),
+// returns 'ok'.
+const kWindowOpenAndroidTab = 'church_open_android_tab';
+
 const _forwardedEvents = [
   'load_recent_peers',
   'load_fav_peers',

@@ -23,6 +23,22 @@
   windows (`forwardPeerEventsToTabs` in `computers_tab.dart`).
 - A second launch sends `rustdesk-church://home` to the running app (`main.cpp`).
 
+## Android tabs (scrcpy) traps
+- A device tab is scrcpy's own window, as an owned popup kept over the tab page (`flutter/lib/desktop/pages/android_tab.dart`). Never `SetParent` it.
+- Devices come from `%APPDATA%\RustDesk\config\church-android.json` (format in `flutter/lib/common/church_android.dart`). The Bash tool sees a shadow of AppData: read and write that file with PowerShell only.
+- Never show the devices as fake peers in Favorites (36 cards bury the PCs).
+- Never use scrcpy's bundled `adb.exe`, never `adb kill-server` (drops the relay forwards): `android/droid-open.sh` hands scrcpy the adb on PATH.
+- Never edit `C:\dev\SongAlert\tool\scrcpy-church.sh`; never scrcpy a church tablet over `remote-hands.mjs bridge` (750 MB/month cap).
+- No `uiautomator dump` or `monkey` on the OnePlus. The S24 is his wife's phone: never test-open it.
+- Never the `flutter` on PATH (3.44); only `C:/dev/tools/flutter-rustdesk/bin/flutter`.
+- A console program started straight from Dart pops a console window: go through `conhost.exe --headless` or Win32 calls.
+- The fork UI ignores posted clicks. Test switch: start the exe with `CHURCH_TEST_ANDROID=<device id>`; that device's tab opens 3 s later.
+- PowerShell passes `$null` to a `string` P/Invoke parameter as `""`: `FindWindow` needs `[NullString]::Value`.
+- Never name a class `AndroidView` (Flutter has one). The list is the "Android" peer tab (`AndroidPeersView`, `AndroidPeerCard`, `ChurchAndroid.peersModel`).
+- No Director tablet card: `scrcpy-church.sh 0` is untested.
+- A window screenshot of the fork (fastctl `get_screenshot`) shows a device tab empty: grab real screen pixels.
+- A force-killed fork leaves its scrcpy running: kill scrcpy too before a relaunch, or the next open adopts the old window.
+
 ## Seats (NUC) traps
 - RDP sessions are keyed per session id in `insert_session` (`src/flutter.rs`), never by peer id: keyed by peer id, a 2nd seat (Casier after Secretar) joined the 1st seat's session and never connected.
 - Do not `SetParent` mstsc.exe itself (rejected: connection bar, focus, fullscreen break). Seat tabs use `rdp-view/` (RDP ActiveX host).
