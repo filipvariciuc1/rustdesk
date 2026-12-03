@@ -113,8 +113,9 @@ class AndroidSession {
     if (hwnd == 0 && _procAlive) {
       // After a drop the launcher may still be up: a church tablet's
       // (church-tablet.sh) reopens scrcpy on the same tunnel in about a
-      // second. Wait for that window instead of starting the chain again.
-      final end = DateTime.now().add(const Duration(seconds: 12));
+      // second, or finds adb's new port first (the Director moves it on
+      // every unlock). Wait for that window instead of starting it all again.
+      final end = DateTime.now().add(Duration(seconds: device.timeout));
       while (hwnd == 0 && _procAlive && DateTime.now().isBefore(end)) {
         await Future.delayed(const Duration(milliseconds: 100));
         if (stale()) return;
