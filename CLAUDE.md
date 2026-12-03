@@ -35,7 +35,7 @@
 - The fork UI ignores posted clicks. Test switch: start the exe with `CHURCH_TEST_ANDROID=<device id>`; that device's tab opens 3 s later.
 - PowerShell passes `$null` to a `string` P/Invoke parameter as `""`: `FindWindow` needs `[NullString]::Value`.
 - Never name a class `AndroidView` (Flutter has one). The list is the "Android" peer tab (`AndroidPeersView`, `AndroidPeerCard`, `ChurchAndroid.peersModel`).
-- No Director tablet card: `scrcpy-church.sh 0` is untested.
+- Church tablet cards (Director `00`, `01`-`30`) run `android/church-tablet.sh NN`, never `scrcpy-church.sh NN` straight: that script takes the FIRST high listening port, and a tablet can listen on two. The Director had `41213` (accepts TCP, never answers adb, even though `service.adb.tls.port` was empty) and `33761` (real adbd), 12/03/2026. The helper knocks on each from the Projection PC with an adb CNXN and keeps the one that answers. Director proven open from its card 12/03/2026 (look only: it is the worship director's live tablet, never click its picture).
 - Church tablets: 30 fleet (`#01`-`#30`) plus the Director (`#00`) = 31. There is no `#31`: never add a "Tablet 31" card (`node tool/remote-hands.mjs list` in `C:\dev\SongAlert` is the roster).
 - A window screenshot of the fork (fastctl `get_screenshot`) shows a device tab empty: grab real screen pixels.
 - A force-killed fork leaves its scrcpy running: kill scrcpy too before a relaunch, or the next open adopts the old window.
