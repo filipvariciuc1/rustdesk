@@ -9,6 +9,12 @@
 // folder (church-sync.json) and reads where to find the PC from
 // church-sync-peer.json: {"urls": ["http://<pc>:21190", ...], "key": "..."}.
 //
+// Both apps also sync through an always-on hub (Cloudflare Worker, source in
+// church-sync-hub/ at the repo root, same key, same merge). So a change made
+// while the other app is closed, the PC is off, or the phone is away from
+// home waits in the hub and lands the next time that app syncs. The hub is
+// tried first; the LAN path above is the fallback when the internet is down.
+//
 // Every few seconds each side compares what it shows now with what it showed
 // after the last round ("last"). Anything different is a change made here and
 // gets the time now ("t"). The two docs merge item by item, newest t wins,
@@ -22,6 +28,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
@@ -35,6 +42,7 @@ import 'church_power.dart';
 import 'widgets/peers_view.dart' show peerSort;
 
 const kChurchSyncPort = 21190;
+const kChurchSyncHub = 'https://church-sync.hz-relay-mi5cp4r0.workers.dev';
 const _kGroups = ['recent', 'fav', 'tabs', 'sort', 'devices'];
 
 class ChurchSync {
@@ -76,6 +84,7 @@ class ChurchSync {
       _loadState();
       _setPhoneDevices();
       if (_isPc) await _serve();
+      if (!_isPc) WidgetsBinding.instance.addObserver(_Resume());
       await _queueRound();
       Timer.periodic(Duration(seconds: _isPc ? 5 : 8), (_) => _queueRound());
     } catch (e) {
@@ -170,7 +179,9 @@ class ChurchSync {
     final now = DateTime.now().millisecondsSinceEpoch;
     var doc = _merge(_asMap(_state['doc']), _changes(s, last, now));
     if (incoming != null) doc = _merge(doc, incoming);
-    if (!_isPc) {
+    // The PC answers the phone's LAN call fast and talks to the hub on its
+    // own timer rounds only.
+    if (incoming == null) {
       final r = await _post(doc);
       if (r != null) doc = _merge(r, doc);
     }
@@ -419,7 +430,9 @@ class ChurchSync {
       bind.mainLoadRecentPeers();
       bind.mainLoadFavPeers();
     }
-    return wrote;
+    // Tabs or sort written count too, else the next round sees them as a
+    // change made here and stamps them again.
+    return wrote || uiChanged;
   }
 
   // ---------- transport ----------
@@ -458,18 +471,18 @@ class ChurchSync {
     });
   }
 
-  static int _urlIndex = 0;
-
+  /// Hub first, then (phone) the PC on the LAN. Returns the merged doc.
   static Future<Map<String, dynamic>?> _post(Map<String, dynamic> doc) async {
     final cfg = _peerCfg;
-    if (cfg == null) return null;
-    final urls = (cfg['urls'] as List? ?? const []).map((e) => '$e').toList();
-    final key = '${cfg['key'] ?? ''}';
-    if (urls.isEmpty || key.isEmpty) return null;
+    final key = '${_isPc ? _state['key'] ?? '' : cfg?['key'] ?? ''}';
+    if (key.isEmpty) return null;
+    final urls = <String>[
+      kChurchSyncHub,
+      if (!_isPc)
+        ...(cfg?['urls'] as List? ?? const []).map((e) => '$e'),
+    ];
     final body = jsonEncode(doc);
-    // Start with the address that answered last time.
-    for (var i = 0; i < urls.length; i++) {
-      final k = (_urlIndex + i) % urls.length;
+    for (var k = 0; k < urls.length; k++) {
       try {
         final r = await http
             .post(Uri.parse('${urls[k]}/sync'),
@@ -478,14 +491,21 @@ class ChurchSync {
                   'Content-Type': 'application/json'
                 },
                 body: body)
-            .timeout(const Duration(seconds: 4));
+            .timeout(Duration(seconds: k == 0 ? 6 : 4));
         if (r.statusCode != 200) continue;
         final j = jsonDecode(r.body);
         if (j is! Map<String, dynamic>) continue;
-        _urlIndex = k;
         return j;
       } catch (_) {}
     }
     return null;
+  }
+}
+
+/// Phone: sync as soon as the app comes back to the front.
+class _Resume extends WidgetsBindingObserver {
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) ChurchSync.kick();
   }
 }

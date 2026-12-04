@@ -12,8 +12,32 @@
 - Almost every Dart file and `windows/runner/main.cpp` is **CRLF**. Edit with a CRLF-aware tool.
 - `flutter/pubspec.lock` carries changes that are not ours: never commit or stash it.
   Commit by pathspec.
-- Push: `git ls-remote fork refs/heads/power-buttons` must equal the parent of the new commit,
-  then `git push fork power-buttons` (`pull --rebase` refuses while the tree is dirty).
+- Push: `git ls-remote origin refs/heads/power-buttons` must equal the parent of the new commit,
+  then `git push origin power-buttons` (`pull --rebase` refuses while the tree is dirty).
+
+## Phone app (Android) + PC sync
+- Phone app id `church.maranatharo.rustdesk`, built with `android/build-phone.sh <scratch dir> <build number>`
+  (signing key from `vault`; build files restored on exit). Build numbers 20xx; never install a 4xxx
+  build, `adb install -r` only, never clear data or uninstall. Never commit `flutter/pubspec.lock`,
+  bridge files, jniLibs, `key.properties`, `church.jks`, or the applicationId/label edits.
+- Sync (`flutter/lib/common/church_sync.dart`) keeps recents + order, favorites, names, tabs, sort and
+  the Android devices list 1:1. Each app posts its doc to the cloud hub first (`kChurchSyncHub`,
+  Cloudflare Worker + D1 in `church-sync-hub/`), then the phone tries the PC on the LAN (`:21190`, never
+  21118). Works with the PC app closed or the PC off, phone on mobile data; at least one side needs
+  internet at a time. Never sync `hash`, passwords, `rdp_*`/`os-*`, `_opt`, `access_token`.
+- Free limits: PC posts every 5 s (~17.3k req/day), phone every 8 s while open; Workers free tier is
+  100k req/day; D1 writes only on change. Never Cloudflare KV (1k writes/day), never a paid plan.
+- Undo the hub: `cd church-sync-hub && npx wrangler delete church-sync` + `npx wrangler d1 delete church-sync`.
+  Never commit `church-sync-hub/.wrangler/`.
+- Peer names live in `peers/<id>.toml` under `[options]` as `alias = '...'` (absent = empty). On the
+  phone write as root with `cat tmp > file` (keeps owner `u0_a129`), never `sed -i` there. Git Bash
+  mangles `/data/...` adb paths: `export MSYS_NO_PATHCONV=1` first.
+- A phone in Doze (screen off) gives the app no internet, so it only syncs while open on screen (it
+  syncs on resume). For tests with the screen off: `cmd deviceidle tempwhitelist -d 60000 church.maranatharo.rustdesk`.
+- Test card for sync tests: `192.168.0.3` only, never church PC favorites, tablets, Casita or S24 cards.
+  Never write to the RustDesk address book (`POST /api/ab` overwrites it all).
+- The PC app is `C:\Program Files\RustDesk\RustDesk.exe`: UI = the process with a MainWindowHandle,
+  `CloseMainWindow()` closes it (21190 goes away), `Start-Process` reopens. Never kill the service.
 
 ## Design notes
 - No separate start window: the hidden main window opens the remote tab window with a
