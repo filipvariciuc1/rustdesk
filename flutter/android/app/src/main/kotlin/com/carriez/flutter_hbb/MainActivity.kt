@@ -392,6 +392,20 @@ class MainActivity : FlutterActivity() {
                     rdClipboardManager?.syncClipboard(true)
                     result.success(true)
                 }
+                "open_device_screen" -> {
+                    val m = call.arguments as? Map<*, *>
+                    if (m == null) {
+                        result.success(false)
+                    } else {
+                        startActivity(
+                            Intent(this, DeviceScreenActivity::class.java)
+                                .putExtra(DeviceScreenActivity.EXTRA_NAME, m["name"] as? String ?: "")
+                                .putExtra(DeviceScreenActivity.EXTRA_ADDR, m["addr"] as? String ?: "")
+                                .putExtra(DeviceScreenActivity.EXTRA_POWER, m["power"] as? Boolean ?: true)
+                        )
+                        result.success(true)
+                    }
+                }
                 GET_START_ON_BOOT_OPT -> {
                     val prefs = getSharedPreferences(KEY_SHARED_PREFERENCES, MODE_PRIVATE)
                     result.success(prefs.getBoolean(KEY_START_ON_BOOT_OPT, false))

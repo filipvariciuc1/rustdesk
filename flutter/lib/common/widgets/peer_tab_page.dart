@@ -26,6 +26,7 @@ import 'package:url_launcher/url_launcher_string.dart';
 import '../../common.dart';
 import '../../models/platform_model.dart';
 import '../church_power.dart';
+import '../church_sync.dart';
 
 class PeerTabPage extends StatefulWidget {
   const PeerTabPage({Key? key}) : super(key: key);
@@ -77,6 +78,7 @@ class _PeerTabPageState extends State<PeerTabPage>
   _PeerTabPageState() {
     _loadLocalOptions();
     ChurchPower.ensureSeats();
+    ChurchSync.start();
   }
 
   void _loadLocalOptions() {

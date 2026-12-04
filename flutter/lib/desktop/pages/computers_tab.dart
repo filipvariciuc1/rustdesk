@@ -22,6 +22,20 @@ const kWindowOpenSeatTab = 'church_open_seat_tab';
 // returns 'ok'.
 const kWindowOpenAndroidTab = 'church_open_android_tab';
 
+// Main -> tab windows: the PC <-> phone sync changed tab order, shown tabs or
+// sorting; re-read them (each window has its own copy).
+const kWindowSyncReload = 'church_sync_reload';
+
+/// Main isolate: tell tab windows to re-read tab and sort options.
+Future<void> forwardSyncReload() async {
+  try {
+    await rustDeskWinManager.callAll(
+        WindowType.RemoteDesktop, kWindowSyncReload, '');
+  } catch (e) {
+    debugPrint('forward sync reload failed: $e');
+  }
+}
+
 const _forwardedEvents = [
   'load_recent_peers',
   'load_fav_peers',

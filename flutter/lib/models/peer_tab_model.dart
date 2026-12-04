@@ -47,7 +47,7 @@ class PeerTabModel with ChangeNotifier {
     !isWeb && bind.mainGetLocalOption(key: "disable-discovery-panel") != "Y",
     !(bind.isDisableAb() || bind.isDisableAccount()),
     !(bind.isDisableGroupPanel() || bind.isDisableAccount()),
-    isWindows && ChurchAndroid.devices.isNotEmpty,
+    (isWindows || isAndroid) && ChurchAndroid.devices.isNotEmpty,
   ]);
   final List<bool> _isVisible = List.filled(maxTabCount, true, growable: false);
   List<bool> get isVisibleEnabled => () {
@@ -73,6 +73,33 @@ class PeerTabModel with ChangeNotifier {
   String get lastId => _lastId;
 
   PeerTabModel(this.parent) {
+    _readTabOptions();
+    // init currentTab
+    _currentTab =
+        int.tryParse(bind.getLocalFlutterOption(k: kOptionPeerTabIndex)) ?? 0;
+    if (_currentTab < 0 || _currentTab >= maxTabCount) {
+      _currentTab = 0;
+    }
+    _trySetCurrentTabToFirstVisibleEnabled();
+  }
+
+  /// The sync wrote a new tab order or shown-tabs list.
+  void reloadTabOptions() {
+    _readTabOptions();
+    _trySetCurrentTabToFirstVisibleEnabled();
+    notifyListeners();
+  }
+
+  /// Phone app: the PC's Android device list arrived or changed.
+  void refreshAndroidTab() {
+    final on = (isWindows || isAndroid) && ChurchAndroid.devices.isNotEmpty;
+    if (isEnabled[5] == on) return;
+    isEnabled[5] = on;
+    _trySetCurrentTabToFirstVisibleEnabled();
+    notifyListeners();
+  }
+
+  void _readTabOptions() {
     // visible
     try {
       final option = bind.getLocalFlutterOption(k: kOptionPeerTabVisible);
@@ -120,13 +147,6 @@ class PeerTabModel with ChangeNotifier {
     } catch (e) {
       debugPrint("failed to get peer tab order list: $e");
     }
-    // init currentTab
-    _currentTab =
-        int.tryParse(bind.getLocalFlutterOption(k: kOptionPeerTabIndex)) ?? 0;
-    if (_currentTab < 0 || _currentTab >= maxTabCount) {
-      _currentTab = 0;
-    }
-    _trySetCurrentTabToFirstVisibleEnabled();
   }
 
   setCurrentTab(int index) {

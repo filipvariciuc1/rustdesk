@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
+import 'package:flutter_hbb/common/widgets/peers_view.dart' show peerSort;
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -683,6 +684,10 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
     } else if (call.method == kWindowForwardEvent) {
       await platformFFI.tryHandle(
           Map<String, dynamic>.from(jsonDecode(call.arguments)));
+    } else if (call.method == kWindowSyncReload) {
+      gFFI.peerTabModel.reloadTabOptions();
+      final s = bind.getLocalFlutterOption(k: kOptionPeerSorting);
+      if (s.isNotEmpty) peerSort.value = s;
     } else if (call.method == kWindowEventGetRemoteList) {
       return tabController.state.value.tabs
           .where((e) => e.key != kComputersTabKey)

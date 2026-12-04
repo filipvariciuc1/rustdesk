@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/church_android.dart';
 import 'package:flutter_hbb/common/church_power.dart';
+import 'package:flutter_hbb/common/church_sync.dart';
 import 'package:flutter_hbb/common/widgets/animated_rotation_widget.dart';
 import 'package:flutter_hbb/common/widgets/custom_password.dart';
 import 'package:flutter_hbb/consts.dart';
@@ -756,7 +757,10 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       }
     });
     Get.put<RxBool>(svcStopped, tag: 'stop-service');
-    if (!widget.asTab) _initMainWindowHooks();
+    if (!widget.asTab) {
+      _initMainWindowHooks();
+      ChurchSync.start();
+    }
     // Test switch: CHURCH_TEST_ANDROID=<device id> opens that device's tab.
     final testDroid = Platform.environment['CHURCH_TEST_ANDROID'];
     if (!widget.asTab && testDroid != null) {

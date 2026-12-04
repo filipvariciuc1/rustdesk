@@ -2652,6 +2652,8 @@ connect(BuildContext context, String id,
       if (!await ChurchAndroid.openTab(droid)) {
         showToast('Could not open ${droid.name}.');
       }
+    } else if (isAndroid) {
+      await ChurchAndroid.openOnPhone(droid);
     }
     return;
   }

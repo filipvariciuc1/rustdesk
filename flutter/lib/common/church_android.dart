@@ -22,7 +22,9 @@ import '../common.dart';
 import '../consts.dart';
 import '../desktop/pages/computers_tab.dart';
 import '../models/peer_model.dart';
+import '../models/platform_model.dart';
 import '../utils/multi_window_manager.dart';
+import 'church_sync.dart';
 
 const kAndroidIdPrefix = 'android-';
 
@@ -30,9 +32,14 @@ class AndroidDevice {
   final String id, name, title;
   final List<String> command, serials;
   final int timeout;
+  // Phone app: "host:port" the phone opens it at (null = work it out on the
+  // PC, empty = PC only), and whether opening it wakes the screen.
+  final String? addr;
+  final bool? power;
 
   AndroidDevice(this.id, this.name, this.title, this.command, this.serials,
-      this.timeout);
+      this.timeout,
+      [this.addr, this.power]);
 
   static AndroidDevice? fromJson(dynamic j) {
     if (j is! Map) return null;
@@ -43,6 +50,7 @@ class AndroidDevice {
     if (command.isEmpty) return null;
     final serials = j['serials'];
     final timeout = j['timeout'];
+    final addr = j['addr'], power = j['power'];
     return AndroidDevice(
         id,
         name,
@@ -51,7 +59,9 @@ class AndroidDevice {
         serials is List
             ? serials.map((e) => '$e').toList(growable: false)
             : const [],
-        timeout is int && timeout > 0 ? timeout : 60);
+        timeout is int && timeout > 0 ? timeout : 60,
+        addr is String ? addr : null,
+        power is bool ? power : null);
   }
 }
 
@@ -67,8 +77,22 @@ class ChurchAndroid {
     return File('$appData\\RustDesk\\config\\church-android.json');
   }
 
+  static List<dynamic>? _phoneSrc;
+
   /// The devices in the config file. Looks at the file at most every 2 s.
+  /// Phone app: the list the PC sent over the sync.
   static List<AndroidDevice> get devices {
+    if (!Platform.isWindows) {
+      final src = ChurchSync.phoneDevices;
+      if (!identical(src, _phoneSrc)) {
+        _phoneSrc = src;
+        _devices = src
+            .map(AndroidDevice.fromJson)
+            .whereType<AndroidDevice>()
+            .toList(growable: false);
+      }
+      return _devices;
+    }
     final now = DateTime.now();
     if (now.difference(_checked).inSeconds < 2) return _devices;
     _checked = now;
@@ -138,6 +162,36 @@ class ChurchAndroid {
       // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
       m.notifyListeners();
     });
+  }
+
+  /// Phone app: the PC sent a new device list.
+  static void onDevicesChanged() {
+    refreshPeers();
+    gFFI.peerTabModel.refreshAndroidTab();
+  }
+
+  /// Phone app: opens the device's screen full screen (own scrcpy client).
+  static Future<void> openOnPhone(AndroidDevice d) async {
+    final addr = d.addr ?? '';
+    if (addr.isEmpty) {
+      showToast('${d.name} opens from the PC only.');
+      return;
+    }
+    final host = addr.split(':').first;
+    try {
+      for (final i in await NetworkInterface.list()) {
+        if (i.addresses.any((a) => a.address == host)) {
+          showToast('This is this phone.');
+          return;
+        }
+      }
+    } catch (_) {}
+    try {
+      await platformFFI.invokeMethod('open_device_screen',
+          {'name': d.name, 'addr': addr, 'power': d.power ?? true});
+    } catch (e) {
+      showToast('Could not open ${d.name}.');
+    }
   }
 
   /// Opens the device's screen as a tab in the remote window (main window
