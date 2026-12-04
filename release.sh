@@ -69,7 +69,8 @@ build_pc() {  # $1 = 1 when Rust changed, $2 = 1 when the app changed
   local out; out=$(cd flutter && PATH=/c/dev/tools/flutter-rustdesk/bin:$PATH flutter build windows --release 2>&1); local rc=$?
   echo "$out" | tail -25
   if [ $rc != 0 ] || echo "$out" | grep -q 'Build process failed'; then say "FAIL flutter build windows (exit $rc)"; return 1; fi
-  if [ "$2" = 1 ] && [ "$(mtime "$REL/data/app.so")" -lt "$t0" ]; then say "FAIL app.so did not change"; return 1; fi
+  # app.so only changes when the Dart did, so the success line is the check, not its time.
+  if ! echo "$out" | grep -q 'Built build.windows.x64.runner.Release.rustdesk.exe'; then say "FAIL no 'Built ...rustdesk.exe' line"; return 1; fi
   if ! cmp -s "$P/target/release/librustdesk.dll" "$REL/librustdesk.dll"; then say "FAIL Release dll != target dll"; return 1; fi
   say "PC build OK: app.so $(date -d @"$(mtime "$REL/data/app.so")" +%m/%d-%T), dll $(date -d @"$(mtime "$REL/librustdesk.dll")" +%m/%d-%T)"
 }
@@ -78,9 +79,9 @@ build_phone() {
   local s vc last next t0; t0=$(date +%s); s=$(phone_serial)
   vc=; [ -n "$s" ] && vc=$(phone_vc "$s"); last=$(get phone_vc)
   next=$(( $( (echo "${vc:-0}"; echo "${last:-0}"; echo 2073) | sort -n | tail -1) + 1 ))
-  if [ "$next" -ge 4000 ]; then say "FAIL phone build number $next would reach 4xxx"; return 1; fi
-  say "phone: build APK $next (installed: ${vc:-unknown})"
-  bash "$P/android/build-phone.sh" "$LOGDIR/$TS-phone" "$next" > "$LOGDIR/$TS-phone.log" 2>&1
+  # The arm64 split APK gets versionCode = 2000 + build number (--build-number 72 -> 2072).
+  say "phone: build APK $next (build number $((next - 2000)); installed: ${vc:-unknown})"
+  bash "$P/android/build-phone.sh" "$LOGDIR/$TS-phone" "$((next - 2000))" > "$LOGDIR/$TS-phone.log" 2>&1
   tail -6 "$LOGDIR/$TS-phone.log"
   if ! grep -q 'FLUTTER EXIT 0' "$LOGDIR/$TS-phone.log" || [ "$(mtime "$APK")" -lt "$t0" ]; then say "FAIL phone build (see $TS-phone.log)"; return 1; fi
   put phone_vc "$next"; say "phone build OK: $next"

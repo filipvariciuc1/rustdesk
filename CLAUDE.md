@@ -3,7 +3,7 @@
 ## Release: Filip's PC and phone always run the newest build (permanent rule, 12/04/2026)
 - Filip: "make sure theyre always up to date as you are fixing and tweaking and releasing new ones to my phone/pc".
 - Every commit on `power-buttons` releases by itself: `.git/hooks/post-commit` runs task `RustDeskPowerReleaseNow`
-  = `./release.sh` (builds only what changed: Rust dll by git fingerprint, PC app, phone APK with the next 20xx
+  = `./release.sh` (builds only what changed: Rust dll by git fingerprint, PC app, phone APK with the next
   build number; then installs both and checks them). For a change you want on his devices before committing,
   run `./release.sh` yourself in the background. Log: `latest.txt` in
   `C:/Users/Filip/.claude/logs-safe-to-delete/rustdesk-power/release/`; state in `.git/release-state`.
@@ -11,6 +11,9 @@
   programs) or while the phone app is on screen: it marks it pending and task `RustDeskPowerRelease`
   (every 15 min, `--install-pending`) retries. Phone over the relay only on Wi-Fi.
 - The phone's Rust (`librustdesk.so`) is a prebuilt: a Rust-only change reaches the PC only.
+- Phone versionCode = 2000 + `--build-number` (arm64 split). Since 12/04/2026 the phone is on **4074** (a release.sh
+  bug passed 2074); it cannot go back down without an uninstall (never), so 4xxx is now normal and release.sh
+  just takes the next number.
 - Fresh clone or lost hook: `./release.sh --setup`. Undo: delete `.git/hooks/post-commit`,
   `Unregister-ScheduledTask RustDeskPowerRelease,RustDeskPowerReleaseNow -Confirm:$false`.
 
@@ -31,7 +34,7 @@
 
 ## Phone app (Android) + PC sync
 - Phone app id `church.maranatharo.rustdesk`, built with `android/build-phone.sh <scratch dir> <build number>`
-  (signing key from `vault`; build files restored on exit). Build numbers 20xx; never install a 4xxx
+  (signing key from `vault`; build files restored on exit). Build numbers: see Release above (4xxx since 12/04/2026);
   build, `adb install -r` only, never clear data or uninstall. Never commit `flutter/pubspec.lock`,
   bridge files, jniLibs, `key.properties`, `church.jks`, or the applicationId/label edits.
 - Sync (`flutter/lib/common/church_sync.dart`) keeps recents + order, favorites, names, tabs, sort and
