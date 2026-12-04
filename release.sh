@@ -41,7 +41,7 @@ fi
 trap 'rm -rf "$LOCK"' EXIT
 TS=$(date -u +%Y-%m-%d-%H%M%S); LOG=$LOGDIR/$TS.log
 echo "$LOG" > "$LOGDIR/latest.txt"
-exec >>"$LOG" 2>&1
+exec >>"$LOG" 2>&1 </dev/null  # a headless console as stdin makes flutter.bat exit 255
 say "release.sh $MODE  HEAD $(git rev-parse --short HEAD)  log $LOG"
 
 fp_rust() { { git rev-parse $(for p in $RUST_PATHS; do echo HEAD:$p; done); git diff HEAD -- $RUST_PATHS; } | sha1sum | cut -c1-12; }
