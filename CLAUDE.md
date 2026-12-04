@@ -1,5 +1,19 @@
 # rustdesk-power (Filip's RustDesk fork, branch `power-buttons`)
 
+## Release: Filip's PC and phone always run the newest build (permanent rule, 12/04/2026)
+- Filip: "make sure theyre always up to date as you are fixing and tweaking and releasing new ones to my phone/pc".
+- Every commit on `power-buttons` releases by itself: `.git/hooks/post-commit` runs task `RustDeskPowerReleaseNow`
+  = `./release.sh` (builds only what changed: Rust dll by git fingerprint, PC app, phone APK with the next 20xx
+  build number; then installs both and checks them). For a change you want on his devices before committing,
+  run `./release.sh` yourself in the background. Log: `latest.txt` in
+  `C:/Users/Filip/.claude/logs-safe-to-delete/rustdesk-power/release/`; state in `.git/release-state`.
+- It never installs over a live RustDesk session on the PC (`release-helper.ps1 -Do busy`: TCP links or tab
+  programs) or while the phone app is on screen: it marks it pending and task `RustDeskPowerRelease`
+  (every 15 min, `--install-pending`) retries. Phone over the relay only on Wi-Fi.
+- The phone's Rust (`librustdesk.so`) is a prebuilt: a Rust-only change reaches the PC only.
+- Fresh clone or lost hook: `./release.sh --setup`. Undo: delete `.git/hooks/post-commit`,
+  `Unregister-ScheduledTask RustDeskPowerRelease,RustDeskPowerReleaseNow -Confirm:$false`.
+
 ## Build (Windows)
 - Flutter **3.24.5 only**: `PATH=/c/dev/tools/flutter-rustdesk/bin:$PATH flutter build windows --release`
   from `flutter/`. Dart/C++ only takes ~40 s. Never run `flutter_rust_bridge_codegen`.
