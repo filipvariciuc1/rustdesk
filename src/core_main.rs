@@ -94,6 +94,25 @@ pub fn core_main() -> Option<CoreMainAction> {
         }
         i += 1;
     }
+    // Church power fork (12/05/2026): only the installed copy may open the window.
+    // Any other copy (the staging folder, a stray exe, an old pin) cannot talk to the
+    // service, so it shows "Not ready" and every PC offline. It hands over to the
+    // installed exe and quits. CHURCH_DEV=1 (or CHURCH_TEST_ANDROID) skips this for dev runs.
+    #[cfg(windows)]
+    if args.is_empty()
+        && !_is_elevate
+        && !_is_run_as_system
+        && !_is_quick_support
+        && std::env::var_os("CHURCH_DEV").is_none()
+        && std::env::var_os("CHURCH_TEST_ANDROID").is_none()
+        && crate::platform::is_installed()
+        && !crate::platform::is_cur_exe_the_installed()
+    {
+        let (_, _, _, exe) = crate::platform::get_install_info();
+        if std::process::Command::new(&exe).spawn().is_ok() {
+            return None;
+        }
+    }
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     if args.is_empty() {
         #[cfg(target_os = "linux")]

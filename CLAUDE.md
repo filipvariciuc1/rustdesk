@@ -24,6 +24,10 @@
   each locked file to `*.old-running` and copy it back (see the loop in git history / handoffs),
   then stop the fork (`Get-Process rustdesk | ? Path -like 'C:\dev\*'`) and relaunch.
 - Never kill the stock `C:\Program Files\RustDesk\RustDesk.exe` (service).
+- Only the installed copy opens a window (`core_main.rs`, 12/05/2026): any other exe started with no
+  arguments (staging `%LOCALAPPDATA%\Programs\RustDesk-Power`, the dev build) starts the installed one
+  and quits, because it cannot reach the service ("Not ready", every PC offline). Dev runs: set
+  `CHURCH_DEV=1` (or `CHURCH_TEST_ANDROID`).
 
 ## Traps
 - Almost every Dart file and `windows/runner/main.cpp` is **CRLF**. Edit with a CRLF-aware tool.
