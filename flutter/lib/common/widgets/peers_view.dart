@@ -90,7 +90,6 @@ class _PeersView extends StatefulWidget {
 /// State for the peer widget.
 class _PeersViewState extends State<_PeersView>
     with WindowListener, WidgetsBindingObserver {
-  static const int _maxQueryCount = 3;
   final HashMap<String, String> _emptyMessages = HashMap.from({
     LoadEvent.recent: 'empty_recent_tip',
     LoadEvent.favorite: 'empty_favorite_tip',
@@ -103,7 +102,6 @@ class _PeersViewState extends State<_PeersView>
   var _lastQueryPeers = <String>{};
   var _lastQueryTime = DateTime.now();
   var _lastWindowRestoreTime = DateTime.now();
-  var _queryCount = 0;
   var _exit = false;
   bool _isActive = true;
 
@@ -130,7 +128,6 @@ class _PeersViewState extends State<_PeersView>
 
   @override
   void onWindowFocus() {
-    _queryCount = 0;
     _isActive = true;
   }
 
@@ -146,7 +143,6 @@ class _PeersViewState extends State<_PeersView>
             const Duration(milliseconds: 300)) {
       return;
     }
-    _queryCount = _maxQueryCount;
     _isActive = false;
   }
 
@@ -155,7 +151,6 @@ class _PeersViewState extends State<_PeersView>
     // Window restore (on MacOS and Linux) also triggers `onWindowFocus()`.
     // But on Windows, it triggers `onWindowBlur()`, mybe it's a bug of the window manager.
     if (!isWindows) return;
-    _queryCount = 0;
     _isActive = true;
     _lastWindowRestoreTime = DateTime.now();
   }
@@ -173,7 +168,6 @@ class _PeersViewState extends State<_PeersView>
     if (isDesktop || isWebDesktop) return;
     if (state == AppLifecycleState.resumed) {
       _isActive = true;
-      _queryCount = 0;
     } else if (state == AppLifecycleState.inactive) {
       _isActive = false;
     }
@@ -331,13 +325,22 @@ class _PeersViewState extends State<_PeersView>
               isWeb && !(stateGlobal.isWebVisible && stateGlobal.isInMainPage);
           final skipIfMobile =
               (isAndroid || isIOS) && !stateGlobal.isInMainPage;
-          final skipIfNotActive = skipIfIsWeb || skipIfMobile || !_isActive;
-          if (!skipIfNotActive && (_queryCount < _maxQueryCount || !p)) {
-            if (now.difference(_lastQueryTime) >= _queryInterval) {
+          // Fork: keep asking for as long as the list is on screen, focused
+          // or not. Stock stops after 3 asks on the public server, and in a
+          // tab window focus events never come to reset it, so a PC switched
+          // on from its plug stayed orange until the app was restarted.
+          final skipIfNotActive =
+              skipIfIsWeb || skipIfMobile || (!_isActive && !isDesktop);
+          if (!skipIfNotActive) {
+            // Right after Power on, ask every few seconds so the dot turns
+            // green as soon as the PC is up.
+            final interval = ChurchPower.watchingBoot
+                ? ChurchPower.bootQueryInterval
+                : _queryInterval;
+            if (now.difference(_lastQueryTime) >= interval) {
               if (_curPeers.isNotEmpty) {
                 bind.queryOnlines(ids: ChurchPower.onlineQueryIds(_curPeers));
                 _lastQueryTime = DateTime.now();
-                _queryCount += 1;
               }
             }
           }
@@ -350,7 +353,6 @@ class _PeersViewState extends State<_PeersView>
   _queryOnlines(bool isLoadEvent) {
     if (_curPeers.isNotEmpty) {
       bind.queryOnlines(ids: ChurchPower.onlineQueryIds(_curPeers));
-      _queryCount = 0;
     }
     _lastQueryPeers = {..._curPeers};
     if (isLoadEvent) {

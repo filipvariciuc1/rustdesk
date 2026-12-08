@@ -57,6 +57,28 @@ class ChurchPower {
   static const defaultUrl = 'https://church-power.hz-relay-mi5cp4r0.workers.dev';
   static const _opt = 'church-power';
 
+  // ---------- Boot watch ----------
+  // After Power on, the peer lists ask about online dots every few seconds
+  // for a while, and a double-click on a card still shown offline connects
+  // instead of asking to power on again (the PC is most likely booting).
+  static const bootQueryInterval = Duration(seconds: 3);
+  static const _bootWatch = Duration(minutes: 5);
+  static final _bootSent = <String, DateTime>{};
+
+  static void _markBooting(String peerId) =>
+      _bootSent[_clean(peerId)] = DateTime.now();
+
+  static bool _isBooting(String peerId) {
+    final t = _bootSent[_clean(peerId)];
+    return t != null && DateTime.now().difference(t) < _bootWatch;
+  }
+
+  static bool get watchingBoot {
+    final now = DateTime.now();
+    _bootSent.removeWhere((_, t) => now.difference(t) >= _bootWatch);
+    return _bootSent.isNotEmpty;
+  }
+
   static const seats = [
     ChurchSeat('nuc-casier', '190681964', 'Casier', r'PASTORAL-OFFICE\Casier'),
     ChurchSeat(
@@ -305,6 +327,7 @@ class ChurchPower {
     if (r['error'] != null) {
       _message('Power on $name', r['error'].toString());
     } else {
+      _markBooting(peerId);
       showToast((r['message'] ?? 'Power is on. The PC will start.').toString(),
           timeout: const Duration(seconds: 5));
     }
@@ -337,7 +360,7 @@ class ChurchPower {
   /// Main window: double-click on an offline card. Returns false when this
   /// card has no plug, so the caller connects as usual.
   static bool onDoubleClick(String peerId, bool online, String name) {
-    if (online || plugFor(peerId) == null) return false;
+    if (online || _isBooting(peerId) || plugFor(peerId) == null) return false;
     () async {
       if (await askPowerOn(name)) await powerOn(peerId, name);
     }();
@@ -369,6 +392,7 @@ class ChurchPower {
       final tag = dm.showLoading('Turning the plug on...', showCancel: false);
       final r = await _post(c, '/api/switch', _onBody(peerId, plug));
       dm.dismissByTag(tag);
+      if (r['error'] == null) _markBooting(peerId);
       box('Power on',
           (r['error'] ?? r['message'] ?? 'Power is on. The PC will start.')
               .toString());
