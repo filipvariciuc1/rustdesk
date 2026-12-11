@@ -165,6 +165,24 @@ class AndroidSession {
         }
       }
     }
+    // scrcpy makes its window hidden and shows it with the first picture.
+    // Restyling or owning it before that can crash scrcpy (divide by zero,
+    // exit 0xC0000094: the Casita TV, 12/11/2026, 2 opens in 3), so wait for
+    // the picture. A window this tab already restyled (WS_POPUP) is taken as
+    // it is; one that dies while waiting is a drop (_sync sees it).
+    final firstFrame = DateTime.now().add(Duration(seconds: device.timeout));
+    while (!stale() &&
+        win32.IsWindow(hwnd) != 0 &&
+        win32.IsWindowVisible(hwnd) == 0 &&
+        (win32.GetWindowLongPtr(hwnd, -16 /* GWL_STYLE */) & 0x80000000) ==
+            0) {
+      if (DateTime.now().isAfter(firstFrame)) {
+        _closeWindow(hwnd);
+        _fail('$name sent no picture in ${device.timeout} seconds.');
+        return;
+      }
+      await Future.delayed(const Duration(milliseconds: 50));
+    }
     if (stale()) {
       // Closed while it was still opening: the window goes too.
       _closeWindow(hwnd);
