@@ -79,6 +79,12 @@ class AndroidSession {
   final List<String> _padQueue = [];
   bool _padSending = false;
 
+  /// The app in front is FLAG_SECURE (Disney+ on the Casita TV, 12/11/2026):
+  /// the picture is black by the app's choice, and the bar says so.
+  final secure = false.obs;
+  Timer? _secureTick;
+  bool _secureBusy = false;
+
   AndroidSession._(this.key, this.device, this.windowId, this.selected);
 
   static AndroidSession open(String key, AndroidDevice device,
@@ -205,6 +211,38 @@ class AndroidSession {
     _shownAt = DateTime.now();
     _tick?.cancel();
     _tick = Timer.periodic(const Duration(milliseconds: 16), (_) => _sync());
+    _secureStop();
+    if (hasPad) {
+      _secureTick = Timer.periodic(
+          const Duration(seconds: 5), (_) => _secureCheck());
+      _secureCheck();
+    }
+  }
+
+  void _secureStop() {
+    _secureTick?.cancel();
+    _secureTick = null;
+    secure.value = false;
+  }
+
+  /// Asks the device whether its window in front is FLAG_SECURE. Only while
+  /// this tab shows; one adb call (droid-pin.sh secure).
+  Future<void> _secureCheck() async {
+    if (_secureBusy || _closed || phase.value != 'shown') return;
+    try {
+      if (!selected()) return;
+    } catch (_) {
+      return;
+    }
+    _secureBusy = true;
+    final last = await _runPin(['secure', ..._padSerials], 'secure');
+    _secureBusy = false;
+    if (_secureTick == null) return; // stopped meanwhile
+    if (last == 'OK secure') {
+      secure.value = true;
+    } else if (last == 'OK') {
+      secure.value = false;
+    } // anything else (no answer): keep what it was
   }
 
   int _find() {
@@ -234,6 +272,7 @@ class AndroidSession {
     debugPrint('[android $name] failed: $reason');
     _tick?.cancel();
     _tick = null;
+    _secureStop();
     _hwnd = 0;
     why.value = reason;
     phase.value = 'failed';
@@ -259,6 +298,7 @@ class AndroidSession {
     debugPrint('[android $name] dropped, retry $_retries of $_maxRetries');
     _tick?.cancel();
     _tick = null;
+    _secureStop();
     _hwnd = 0;
     _shown = false;
     final gen = ++_gen;
@@ -445,11 +485,24 @@ class AndroidSession {
   /// An "OK" last line means it worked (conhost --headless drops the exit
   /// code); words after "OK" go to [padNote].
   Future<String?> _padRun(List<String> args) async {
+    if (_padScript == null) return 'This device has no PIN pad.';
+    final last = await _runPin(args, 'pin');
+    if (last == 'OK' || last.startsWith('OK ')) {
+      final words = last.substring(2).trim();
+      if (words.isNotEmpty) padNote.value = words;
+      return null;
+    }
+    return last.isEmpty ? 'It did not answer. Try again.' : last;
+  }
+
+  /// Runs droid-pin.sh with [args]; its last output line, or what went wrong.
+  /// [tag] names its log, so the pad and the secure check never share one.
+  Future<String> _runPin(List<String> args, String tag) async {
     final script = _padScript;
-    if (script == null) return 'This device has no PIN pad.';
+    if (script == null) return '';
     final first = device.command.first;
     final bash = first.toLowerCase().endsWith('bash.exe') ? first : 'bash.exe';
-    final log = File('${Directory.systemTemp.path}\\rd-pin-${device.id}.log');
+    final log = File('${Directory.systemTemp.path}\\rd-$tag-${device.id}.log');
     try {
       if (log.existsSync()) log.deleteSync();
     } catch (_) {}
@@ -475,12 +528,7 @@ class AndroidSession {
           .toList();
       if (lines.isNotEmpty) last = lines.last;
     } catch (_) {}
-    if (last == 'OK' || last.startsWith('OK ')) {
-      final words = last.substring(2).trim();
-      if (words.isNotEmpty) padNote.value = words;
-      return null;
-    }
-    return last.isEmpty ? 'It did not answer. Try again.' : last;
+    return last;
   }
 
   /// Wakes the device and swipes up to its lock screen's PIN pad.
@@ -547,6 +595,7 @@ class AndroidSession {
     all.remove(key);
     _tick?.cancel();
     _tick = null;
+    _secureStop();
     final proc = _proc;
     if (_hwnd != 0) {
       _closeWindow(_hwnd);
@@ -594,8 +643,21 @@ class AndroidTabView extends StatelessWidget {
       height: 32,
       color: const Color(0xFF252525),
       padding: const EdgeInsets.symmetric(horizontal: 6),
-      alignment: Alignment.centerRight,
-      child: TextButton.icon(
+      child: Row(children: [
+        Expanded(
+          child: Obx(() => session.secure.value
+              ? const Padding(
+                  padding: EdgeInsets.only(left: 6),
+                  child: Text(
+                    'The app on screen blocks copying, so the picture is black.',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: Colors.white70, fontSize: 13),
+                  ),
+                )
+              : const SizedBox.shrink()),
+        ),
+        TextButton.icon(
         onPressed: session.padToggle,
         style: TextButton.styleFrom(
           foregroundColor: pad ? Colors.white : Colors.white70,
@@ -605,7 +667,8 @@ class AndroidTabView extends StatelessWidget {
         ),
         icon: const Icon(Icons.dialpad, size: 16),
         label: const Text('PIN pad', style: TextStyle(fontSize: 13)),
-      ),
+        ),
+      ]),
     );
   }
 

@@ -6,6 +6,9 @@
 #   droid-pin.sh show <serial>...     wake the device, swipe up to its PIN pad
 #   droid-pin.sh keys <key>... -- <serial>...
 #                                     keys: 0-9, del, ok (several in one go)
+#   droid-pin.sh secure <serial>...   "OK secure" when the window in front is
+#                                     FLAG_SECURE (Disney+, a PIN screen): every
+#                                     mirror shows it black
 #
 # The first serial that `adb devices` lists as "device" is used. The last
 # line of output is what the tab shows: "OK [words]" when it worked (conhost
@@ -63,6 +66,21 @@ case "$act" in
     [ ${#keys[@]} -eq 0 ] && { echo OK; exit 0; }
     adb -s "$s" shell input keyevent "${keys[@]}" || { echo "Could not send. Try again."; exit 1; }
     echo "OK"
+    ;;
+  secure)
+    # The focused window's block in `dumpsys window`: its " fl=" line
+    # lists SECURE. One adb call, filtered on the device.
+    d=$(adb -s "$s" shell "dumpsys window | grep -E 'Window #|mCurrentFocus=| fl='" 2>/dev/null | tr -d '\r')
+    f=$(printf '%s\n' "$d" | sed -n 's/.*mCurrentFocus=Window{\([0-9a-f]*\) .*/\1/p' | tail -1)
+    [ -z "$f" ] && { echo OK; exit 0; }
+    if printf '%s\n' "$d" | awk -v f="Window{$f " '
+        index($0, "Window #") { on = index($0, f) > 0; next }
+        on && / fl=/ && /SECURE/ { x = 1 }
+        END { exit !x }'; then
+      echo "OK secure"
+    else
+      echo OK
+    fi
     ;;
   *) echo "Unknown action."; exit 1 ;;
 esac
