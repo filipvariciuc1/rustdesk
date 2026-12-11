@@ -84,8 +84,8 @@ class _ConnectionPageState extends State<ConnectionPage> {
       slivers: [
         SliverList(
             delegate: SliverChildListDelegate([
-          if (!bind.isCustomClient() && !isIOS)
-            Obx(() => _buildUpdateUI(stateGlobal.updateUrl.value)),
+          // Church fork: no "Download new version" bar. It points at stock
+          // RustDesk, and the PC app does not show one either.
           _buildRemoteIDTextField(),
         ])),
         SliverFillRemaining(

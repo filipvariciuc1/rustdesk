@@ -10,7 +10,7 @@
 // Storage: one row in D1 (free tier: 100k writes/day; we write only when the
 // doc really changed). Key: Worker secret SYNC_KEY (never in the source).
 
-const GROUPS = ['recent', 'fav', 'tabs', 'sort', 'devices'];
+const GROUPS = ['recent', 'fav', 'tabs', 'sort', 'devices', 'info'];
 
 const t = (m) => (m && typeof m === 'object' && Number.isInteger(m.t) ? m.t : 0);
 
@@ -40,6 +40,20 @@ export function merge(a, b) {
       const l = win.v.map(String);
       for (const e of lose.v) if (!l.includes(String(e))) l.push(String(e));
       r[g] = { v: l, t: Math.max(ta, tb) };
+    } else if (g === 'info' && win.v && typeof win.v === 'object' &&
+               lose.v && typeof lose.v === 'object') {
+      // Each app knows only the PCs it connected to: keep both, the newer
+      // side's value first, field by field.
+      const m = {};
+      for (const src of [lose.v, win.v]) {
+        for (const [id, v] of Object.entries(src)) {
+          if (!v || typeof v !== 'object') continue;
+          const o = { ...(m[id] || {}) };
+          for (const [k, x] of Object.entries(v)) if (String(x) !== '') o[k] = String(x);
+          m[id] = o;
+        }
+      }
+      r[g] = { v: m, t: Math.max(ta, tb) };
     } else {
       r[g] = win;
     }

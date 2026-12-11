@@ -43,7 +43,7 @@ import 'widgets/peers_view.dart' show peerSort;
 
 const kChurchSyncPort = 21190;
 const kChurchSyncHub = 'https://church-sync.hz-relay-mi5cp4r0.workers.dev';
-const _kGroups = ['recent', 'fav', 'tabs', 'sort', 'devices'];
+const _kGroups = ['recent', 'fav', 'tabs', 'sort', 'devices', 'info'];
 
 class ChurchSync {
   static bool _started = false;
@@ -53,11 +53,26 @@ class ChurchSync {
   static Map<String, dynamic> _state = {};
   static Map<String, dynamic>? _peerCfg;
   static List<dynamic> _phoneDevices = const [];
+  static Map<String, dynamic> _info = const {};
 
   static bool get _isPc => isWindows;
 
   /// The Android device entries the PC sent (phone only).
   static List<dynamic> get phoneDevices => _phoneDevices;
+
+  /// The "user@computer" line under a card. Each app only learns these when
+  /// it connects, so a field this app does not know comes from the other app.
+  static String cardLine(
+      String id, String username, String hostname, bool hideUsername) {
+    final i = _info[id.replaceAll(' ', '')];
+    if (i is Map) {
+      if (username.isEmpty) username = '${i['u'] ?? ''}';
+      if (hostname.isEmpty) hostname = '${i['h'] ?? ''}';
+    }
+    if (hideUsername) return hostname;
+    final at = username.isNotEmpty && hostname.isNotEmpty ? '@' : '';
+    return '$username$at$hostname';
+  }
 
   static File get _stateFile => File(_isPc
       ? '$_dir\\church-sync.json'
@@ -141,6 +156,14 @@ class ChurchSync {
   }
 
   static void _setPhoneDevices() {
+    final inf = (_state['doc'] as Map?)?['info'];
+    final iv = inf is Map ? inf['v'] : null;
+    final info = iv is Map ? Map<String, dynamic>.from(iv) : <String, dynamic>{};
+    if (jsonEncode(info) != jsonEncode(_info)) {
+      final first = _info.isEmpty;
+      _info = info;
+      if (!first) bind.mainLoadRecentPeers();
+    }
     if (_isPc) return;
     final d = (_state['doc'] as Map?)?['devices'];
     final v = d is Map ? d['v'] : null;
@@ -204,9 +227,15 @@ class ChurchSync {
     if (list is! List) return null;
     final peers = <String, dynamic>{};
     final recent = <String>[];
+    final info = <String, dynamic>{};
     for (final p in list) {
       if (p is! Map) continue;
       final id = '${p['id'] ?? ''}';
+      // What this app learned on connect: the card line under the name.
+      final u = '${p['username'] ?? ''}', h = '${p['hostname'] ?? ''}';
+      if (id.isNotEmpty && (u.isNotEmpty || h.isNotEmpty)) {
+        info[id] = {if (u.isNotEmpty) 'u': u, if (h.isNotEmpty) 'h': h};
+      }
       if (!_syncable(id)) continue;
       // Only these fields: never 'hash' (the saved password).
       peers[id] = {'a': '${p['alias'] ?? ''}', 'p': '${p['platform'] ?? ''}'};
@@ -215,6 +244,7 @@ class ChurchSync {
     final s = <String, dynamic>{
       'peers': peers,
       'recent': recent,
+      'info': info,
       'fav': (await bind.mainGetFav()).toList(),
       'tabs': {
         'order': bind.getLocalFlutterOption(k: kOptionPeerTabOrder),
@@ -328,6 +358,21 @@ class ChurchSync {
           if (!l.contains('$e')) l.add('$e');
         }
         r[g] = {'v': l, 't': max(ta, tb)};
+      } else if (g == 'info' && win['v'] is Map && lose['v'] is Map) {
+        // Each app knows only the PCs it connected to: keep both, the
+        // newer side's value first, field by field.
+        final m = <String, dynamic>{};
+        for (final src in [lose['v'] as Map, win['v'] as Map]) {
+          src.forEach((id, v) {
+            if (v is! Map) return;
+            final o = Map<String, dynamic>.from((m['$id'] as Map?) ?? {});
+            v.forEach((k, x) {
+              if ('$x'.isNotEmpty) o['$k'] = '$x';
+            });
+            m['$id'] = o;
+          });
+        }
+        r[g] = {'v': m, 't': max(ta, tb)};
       } else {
         r[g] = win;
       }
