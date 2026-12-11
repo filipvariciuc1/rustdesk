@@ -5,7 +5,8 @@
 // common/church_android.dart) starts scrcpy with a known window title; this
 // tab finds that window, strips its border, makes the tab window its owner
 // (so it stays above the tab and follows minimize), and keeps it on top of the
-// tab's page: same place, same size, hidden when the tab is not showing.
+// tab's page: same place, same size, hidden when the tab is not showing or
+// a dialog or menu is open in the window (an owned popup sits above them).
 //
 // It is an owned popup, never a child window: Flutter paints over children.
 //
@@ -15,8 +16,10 @@ import 'dart:async';
 import 'dart:ffi' hide Size;
 import 'dart:io';
 
+import 'package:bot_toast/bot_toast.dart';
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:ffi/ffi.dart';
+import 'package:flutter/gestures.dart' show HitTestResult;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
@@ -292,6 +295,25 @@ class AndroidSession {
     }
   }
 
+  /// True while a dialog or menu is open in this window. The scrcpy window
+  /// is an owned popup and would sit above it: the close confirm ("Disconnect
+  /// all devices?") could not be clicked, 12/11/2026. So it hides meanwhile.
+  bool _covered(BuildContext ctx, RenderBox box) {
+    // A Navigator dialog or popup menu (showDialog, showMenu, tab list menu).
+    if (ModalRoute.of(ctx)?.isCurrent == false) return true;
+    // A tab right-click menu (BotToast attached widget: it has no barrier).
+    if (BotToast.cacheCancelFunc[BotToast.attachedKey]?.isNotEmpty == true) {
+      return true;
+    }
+    // Anything else drawn over the page, e.g. OverlayDialogManager dialogs
+    // (msgboxes, the close confirm) and their mask: the page's middle no
+    // longer hit-tests to the page.
+    final hit = HitTestResult();
+    WidgetsBinding.instance.hitTestInView(hit,
+        box.localToGlobal(box.size.center(Offset.zero)), View.of(ctx).viewId);
+    return !hit.path.any((e) => identical(e.target, box));
+  }
+
   /// Keeps the scrcpy window on top of the tab's page, or hidden.
   void _sync() {
     if (win32.IsWindow(_hwnd) == 0) {
@@ -307,7 +329,8 @@ class AndroidSession {
           box.attached &&
           box.hasSize &&
           win32.IsWindowVisible(_tab) != 0 &&
-          win32.IsIconic(_tab) == 0;
+          win32.IsIconic(_tab) == 0 &&
+          !_covered(ctx!, box);
     } catch (_) {}
     if (!visible) {
       if (_shown) {
