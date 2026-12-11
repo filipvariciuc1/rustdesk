@@ -562,7 +562,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
       }
     }
     if (connLength <= 1) {
-      tabController.clear();
+      _clearTabs();
       return true;
     } else {
       final bool res;
@@ -573,10 +573,23 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
         res = await closeConfirmDialog();
       }
       if (res) {
-        tabController.clear();
+        _clearTabs();
       }
       return res;
     }
+  }
+
+  // Closing the window drops every tab at once, and clear() skips onRemoveId:
+  // close this window's seat pictures (rdp-view) and device mirrors (scrcpy)
+  // here, or they stay on screen after the window is gone.
+  void _clearTabs() {
+    for (final s in SeatRdpSession.all.values.toList()) {
+      if (s.windowId == windowId()) s.close();
+    }
+    for (final s in AndroidSession.all.values.toList()) {
+      if (s.windowId == windowId()) s.close();
+    }
+    tabController.clear();
   }
 
   _update_remote_count() =>
@@ -663,7 +676,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
     } else if (call.method == kWindowDisableGrabKeyboard) {
       // ???
     } else if (call.method == "onDestroy") {
-      tabController.clear();
+      _clearTabs();
     } else if (call.method == kWindowActionRebuild) {
       reloadCurrentWindow();
     } else if (call.method == kWindowEventActiveSession) {
