@@ -72,19 +72,19 @@ lookup() {
   fi
 
   echo "[$NN] asking the tablet for its Wi-Fi IP and adb port (tiny relay call)..."
-  local TMP OUT CANDS
-  TMP=$(mktemp)
+  local TMPF OUT CANDS   # not TMP: that is the Windows temp env var, and adb (started by node) would inherit it and fail to start
+  TMPF=$(mktemp)
   printf '%s\n' \
-    'shell settings get global adb_wifi_enabled | grep -q 1 || { settings put global adb_wifi_enabled 1; sleep 3; }; ip -4 addr show wlan0 | grep inet; dumpsys wifi | grep -m1 -oE "IP: /[0-9.]+"; echo "TLSPORT=$(getprop service.adb.tls.port)"; ss -ltn | grep LISTEN; true' > "$TMP"
+    'shell settings get global adb_wifi_enabled | grep -q 1 || { settings put global adb_wifi_enabled 1; sleep 3; }; ip -4 addr show wlan0 | grep inet; dumpsys wifi | grep -m1 -oE "IP: /[0-9.]+"; echo "TLSPORT=$(getprop service.adb.tls.port)"; ss -ltn | grep LISTEN; true' > "$TMPF"
   OUT=""
   for try in 1 2; do  # the first relay connect after idle often fails (cold start)
     node tool/remote-hands.mjs set "$NN" --hours 1 >/dev/null 2>&1 || { sleep 2; continue; }
-    OUT=$(MSYS_NO_PATHCONV=1 node tool/remote-hands.mjs adb "$NN" --file "$(cygpath -w "$TMP")" -- 2>&1)
+    OUT=$(MSYS_NO_PATHCONV=1 node tool/remote-hands.mjs adb "$NN" --file "$(cygpath -w "$TMPF")" -- 2>&1)
     node tool/remote-hands.mjs clear "$NN" >/dev/null 2>&1
     echo "$OUT" | grep -q LISTEN && break
     echo "[$NN] relay call failed, trying once more..."; sleep 2
   done
-  rm -f "$TMP"
+  rm -f "$TMPF"
 
   IP=$(echo "$OUT" | grep -oE '(inet |IP: /)[0-9.]+' | grep -oE '[0-9.]+$' | head -1)
   echo "$OUT" | grep -E 'TLSPORT|LISTEN' | tr -s ' ' | sed "s/^/[$NN]   /"
