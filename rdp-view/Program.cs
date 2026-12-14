@@ -10,6 +10,7 @@
 // and gets back "state connecting|connected|disconnected". It exits when the
 // control socket closes (tab closed), the session ends, or the window is gone.
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -49,6 +50,14 @@ namespace RdpView
         void put_PromptForCredsOnClient([MarshalAs(UnmanagedType.VariantBool)] bool v);                     // 47
         void s48(); void s49(); void s50(); void s51(); void s52(); void s53(); void s54(); void s55(); void s56(); void s57(); void s58(); void s59(); void s60(); void s61(); void s62();
         void put_AllowPromptingForCredentials([MarshalAs(UnmanagedType.VariantBool)] bool v);               // 63
+    }
+
+    // Named connection properties (DesktopScaleFactor etc.). IDL order: propput, then propget.
+    [ComImport, Guid("302D8188-0052-4807-806A-362B628F9AC5"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IMsRdpExtendedSettings
+    {
+        void put_Property([MarshalAs(UnmanagedType.BStr)] string name, ref object value);
+        object get_Property([MarshalAs(UnmanagedType.BStr)] string name);
     }
 
     static class N
@@ -143,6 +152,16 @@ namespace RdpView
         bool started, sawActive, connected;
         DateTime startedAt, displayAt = DateTime.MaxValue;
         Size sessionSize; int sessionScale = 100;
+
+        // Seats whose tab shows the seat exactly as it looks at church: the seat's own screen size and scaling,
+        // shrunk to fit the tab, never resized to the tab. Secretar's seat runs at 125% like her laptop
+        // (nuc-seats seats.json "Scale"), and her desktop icons sync with that laptop: a smaller session would
+        // push icons off the grid and the sync would carry the shuffle to the laptop.
+        static readonly Dictionary<string, int[]> SeatLook = new Dictionary<string, int[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            { "Secretar", new[] { 1920, 1080, 125 } },
+        };
+        int[] look;
 
         public ViewForm(int port, int ctl)
         {
@@ -254,6 +273,13 @@ namespace RdpView
             var o = new N.POINT();
             N.MapWindowPoints(flutterView != IntPtr.Zero ? flutterView : parent, IntPtr.Zero, ref o, 1);
             var r = new Rectangle(want.X + o.X, want.Y + o.Y, Math.Max(1, want.Width), Math.Max(1, want.Height));
+            if (look != null)
+            {
+                // Same shape as the seat's screen, centred in the tab (black bars like a RustDesk screen view).
+                int w = r.Width, h = r.Height;
+                if ((long)w * look[1] > (long)h * look[0]) w = (int)((long)h * look[0] / look[1]); else h = (int)((long)w * look[1] / look[0]);
+                r = new Rectangle(r.X + (r.Width - w) / 2, r.Y + (r.Height - h) / 2, Math.Max(1, w), Math.Max(1, h));
+            }
             if (r == placed) return;
             placed = r;
             N.SetWindowPos(Handle, IntPtr.Zero, r.X, r.Y, r.Width, r.Height, N.SWP_NOZORDER | N.SWP_NOACTIVATE);
@@ -279,7 +305,20 @@ namespace RdpView
                 var user = Environment.GetEnvironmentVariable("rdp_username") ?? "";
                 var pass = Environment.GetEnvironmentVariable("rdp_password") ?? "";
                 if (user.Length > 0) ocx.UserName = user;
-                sessionSize = new Size(Even(want.Width), Even(want.Height));
+                SeatLook.TryGetValue(user.Substring(user.LastIndexOf('\\') + 1), out look);
+                sessionSize = look != null ? new Size(look[0], look[1]) : new Size(Even(want.Width), Even(want.Height));
+                if (look != null)
+                {
+                    sessionScale = look[2];
+                    try
+                    {
+                        var ext = (IMsRdpExtendedSettings)ocx;
+                        object v = (uint)look[2]; ext.put_Property("DesktopScaleFactor", ref v);
+                        object d = (uint)100; ext.put_Property("DeviceScaleFactor", ref d);
+                    }
+                    catch (Exception ex) { Log.W("seat scale failed " + ex.Message); }
+                    Place();
+                }
                 ocx.DesktopWidth = sessionSize.Width; ocx.DesktopHeight = sessionSize.Height;
                 ocx.ColorDepth = 32;
                 var adv = ocx.AdvancedSettings9;
@@ -289,7 +328,7 @@ namespace RdpView
                 adv.AuthenticationLevel = 0; // localhost tunnel: the name never matches the NUC's certificate
                 adv.RedirectPrinters = false; adv.RedirectDrives = false; adv.RedirectSmartCards = false; adv.RedirectPorts = false;
                 adv.RedirectClipboard = true;
-                adv.SmartSizing = false;
+                adv.SmartSizing = look != null; // a seat look is shrunk to fit the tab
                 // Win+E, Alt+Tab and the like go to the seat, not this PC (mstsc "On the remote computer").
                 try { ocx.SecuredSettings3.KeyboardHookMode = 1; } catch (Exception ex) { Log.W("KeyboardHookMode failed " + ex.Message); }
                 if (pass.Length > 0)
@@ -297,7 +336,7 @@ namespace RdpView
                     ((IMsRdpClientNonScriptable)ocx).put_ClearTextPassword(pass);
                     NoPrompts();
                 }
-                Log.W("connect localhost:" + port + " user=" + (user.Length > 0 ? user : "(none)") + " password=" + (pass.Length > 0 ? "set" : "none") + " size=" + sessionSize + " scale=" + scale);
+                Log.W("connect localhost:" + port + " user=" + (user.Length > 0 ? user : "(none)") + " password=" + (pass.Length > 0 ? "set" : "none") + " size=" + sessionSize + " scale=" + (look != null ? look[2] + " (seat look)" : scale.ToString()));
                 ocx.Connect();
                 Send("state connecting");
             }
@@ -322,6 +361,7 @@ namespace RdpView
 
         bool ApplyDisplay()
         {
+            if (look != null) return true; // fixed seat look: the tab only shrinks the picture
             var size = new Size(Even(want.Width), Even(want.Height));
             var sc = ValidScale(scale);
             if (size == sessionSize && sc == sessionScale) return true;
