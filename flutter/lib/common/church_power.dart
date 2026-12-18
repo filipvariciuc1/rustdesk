@@ -595,3 +595,116 @@ class ChurchPower {
     }
   }
 }
+
+// ---------- Live watts on the peer cards ----------
+// Asks the Worker for every church PC's plug reading (/api/pcs, works with the
+// fork key and with a device token) every few seconds, but only while at least
+// one card showing watts is on screen. The Worker decides which PC has a plug,
+// so a PC whose plug was moved (the NUC, 12/05/2026) shows nothing.
+
+class ChurchWatts {
+  static const _every = Duration(seconds: 5);
+  static final readings = ValueNotifier<Map<String, double>>({});
+  static Timer? _timer;
+  static int _users = 0;
+  static bool _busy = false;
+
+  static void attach() {
+    _users++;
+    if (_timer != null) return;
+    _poll();
+    _timer = Timer.periodic(_every, (_) => _poll());
+  }
+
+  static void detach() {
+    _users--;
+    if (_users > 0) return;
+    _users = 0;
+    _timer?.cancel();
+    _timer = null;
+  }
+
+  static Future<void> _poll() async {
+    if (_busy) return;
+    final c = ChurchPower._load();
+    if (c == null) return;
+    _busy = true;
+    try {
+      final r = await http
+          .get(Uri.parse('${c.url}/api/pcs'), headers: c.headers)
+          .timeout(const Duration(seconds: 10));
+      if (r.statusCode != 200) return;
+      final j = jsonDecode(r.body);
+      final out = <String, double>{};
+      for (final pc in (j is Map ? j['pcs'] as List? : null) ?? const []) {
+        if (pc is! Map || pc['power'] != true || pc['plugOnline'] != true) {
+          continue;
+        }
+        final w = pc['watts'];
+        if (w is num) out[ChurchPower._clean(pc['id'].toString())] = w.toDouble();
+      }
+      readings.value = out;
+    } catch (_) {
+      // Offline or the Worker is busy: keep the last numbers, try again soon.
+    } finally {
+      _busy = false;
+    }
+  }
+
+  static String format(double w) =>
+      w >= 10 ? '${w.round()} W' : '${w.toStringAsFixed(1)} W';
+}
+
+/// "⚡ 112 W" after a card's name, live. Empty for a PC with no plug.
+class ChurchWattsLabel extends StatefulWidget {
+  final String peerId;
+  const ChurchWattsLabel(this.peerId, {Key? key}) : super(key: key);
+
+  @override
+  State<ChurchWattsLabel> createState() => _ChurchWattsLabelState();
+}
+
+class _ChurchWattsLabelState extends State<ChurchWattsLabel> {
+  late final bool _hasPlug;
+
+  @override
+  void initState() {
+    super.initState();
+    _hasPlug = !widget.peerId.startsWith('android-') &&
+        ChurchPower.seatFor(widget.peerId) == null &&
+        ChurchPower.plugFor(widget.peerId) != null;
+    if (_hasPlug) ChurchWatts.attach();
+  }
+
+  @override
+  void dispose() {
+    if (_hasPlug) ChurchWatts.detach();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_hasPlug) return const SizedBox.shrink();
+    return ValueListenableBuilder<Map<String, double>>(
+      valueListenable: ChurchWatts.readings,
+      builder: (context, map, _) {
+        final w = map[ChurchPower._clean(widget.peerId)];
+        if (w == null) return const SizedBox.shrink();
+        final color =
+            Theme.of(context).textTheme.titleLarge?.color?.withOpacity(0.6);
+        return Padding(
+          padding: const EdgeInsets.only(left: 6),
+          child: Tooltip(
+          message: 'Power use right now, from its Shelly plug',
+          waitDuration: const Duration(milliseconds: 600),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Icon(Icons.bolt, size: 13, color: Colors.amber.shade600),
+            const SizedBox(width: 1),
+            Text(ChurchWatts.format(w),
+                style: TextStyle(fontSize: 11, color: color)),
+          ]),
+        ));
+      },
+    );
+  }
+}

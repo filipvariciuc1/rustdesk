@@ -194,12 +194,13 @@ class _PeerCardState extends State<_PeerCard>
                     children: [
                       Row(children: [
                         if (widget.tab != PeerTabIndex.android) getOnline(isPortrait ? 4 : 8, peer.online),
-                        Expanded(
+                        Flexible(
                             child: Text(
                           peer.alias.isEmpty ? formatID(peer.id) : peer.alias,
                           overflow: TextOverflow.ellipsis,
                           style: Theme.of(context).textTheme.titleSmall,
                         )),
+                        ChurchWattsLabel(peer.id),
                       ]).marginOnly(top: isPortrait ? 0 : 2),
                       Row(
                         children: [
@@ -375,12 +376,13 @@ class _PeerCardState extends State<_PeerCard>
                       Expanded(
                           child: Row(children: [
                         if (widget.tab != PeerTabIndex.android) getOnline(8, peer.online),
-                        Expanded(
+                        Flexible(
                             child: Text(
                           peer.alias.isEmpty ? formatID(peer.id) : peer.alias,
                           overflow: TextOverflow.ellipsis,
                           style: Theme.of(context).textTheme.titleSmall,
                         )),
+                        ChurchWattsLabel(peer.id),
                       ]).paddingSymmetric(vertical: 8)),
                       checkBoxOrActionMoreLandscape(peer, isTile: false),
                     ],
