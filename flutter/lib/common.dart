@@ -4178,6 +4178,11 @@ void earlyAssert() {
 }
 
 void checkUpdate() {
+  // RustDesk Power: never offer stock RustDesk's update. Its "Update" button
+  // would install stock RustDesk over this fork (PC and phone). Our builds
+  // reach both devices through release.sh instead.
+  return;
+  // ignore: dead_code
   if (!isWeb) {
     if (!bind.isCustomClient()) {
       platformFFI.registerEventHandler(
