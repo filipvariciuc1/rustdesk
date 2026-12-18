@@ -51,8 +51,13 @@ ts() { date +%H:%M:%S.%3N; }
 warm() { curl -s -o /dev/null --max-time 15 "$SONGALERT_RELAY_URL" >/dev/null 2>&1 & }
 
 # knock IP PORTS: prints the first port that answers an adb CNXN, from the hop PC.
+# Sent as -EncodedCommand: the NUC's ssh shell expands $ itself, so a plain -Command lost
+# every variable there and no port ever answered (12/17/2026, Director via church-nuc).
 knock() {
-  ssh -o ConnectTimeout=8 -o BatchMode=yes "$HOP" "powershell -NoProfile -Command \"\$b=[byte[]](67,78,88,78,1,0,0,1,0,0,4,0,7,0,0,0,50,2,0,0,188,177,167,177,104,111,115,116,58,58,0); foreach(\$p in @($2)){ try { \$c=New-Object Net.Sockets.TcpClient; \$c.Connect('$1',\$p); \$s=\$c.GetStream(); \$s.ReadTimeout=2500; \$s.Write(\$b,0,\$b.Length); \$r=New-Object byte[] 4; if(\$s.Read(\$r,0,4) -eq 4 -and [Text.Encoding]::ASCII.GetString(\$r) -match 'STLS|AUTH|CNXN'){ \$c.Close(); \$p; break }; \$c.Close() } catch {} }\"" 2>/dev/null | tr -d '\r' | grep -oE '^[0-9]+$' | head -1
+  local enc
+  enc=$(printf '%s' "\$b=[byte[]](67,78,88,78,1,0,0,1,0,0,4,0,7,0,0,0,50,2,0,0,188,177,167,177,104,111,115,116,58,58,0); foreach(\$p in @($2)){ try { \$c=New-Object Net.Sockets.TcpClient; \$c.Connect('$1',\$p); \$s=\$c.GetStream(); \$s.ReadTimeout=2500; \$s.Write(\$b,0,\$b.Length); \$r=New-Object byte[] 4; if(\$s.Read(\$r,0,4) -eq 4 -and [Text.Encoding]::ASCII.GetString(\$r) -match 'STLS|AUTH|CNXN'){ \$c.Close(); \$p; break }; \$c.Close() } catch {} }" \
+    | iconv -f utf-8 -t utf-16le | base64 -w0)
+  ssh -o ConnectTimeout=8 -o BatchMode=yes "$HOP" "powershell -NoProfile -NonInteractive -EncodedCommand $enc" 2>/dev/null | tr -d '\r' | grep -oE '^[0-9]+$' | head -1
 }
 
 # find_port IP OLD MS: one ssh call to the hop PC. Prints OLD when adb still answers
@@ -134,6 +139,14 @@ tunnel() {
   adb disconnect "$SERIAL" >/dev/null 2>&1
   echo "$IP $PORT" > "$CACHE"
   echo "[$NN] tablet at $IP:$PORT -> local $SERIAL via $HOP"
+  # A tab that was killed hard can leave its ssh holding LOCAL (12/17/2026: "port 15500 busy").
+  # Free it, but only when the holder is an ssh.exe: nothing else of Filip's gets touched.
+  local holder
+  holder=$(netstat -ano 2>/dev/null | tr -d '\r' | awk -v p=":$LOCAL" '$2 ~ p"$" && $4 == "LISTENING" {print $5}' | head -1)
+  if [ -n "$holder" ] && tasklist //FI "PID eq $holder" //NH 2>/dev/null | grep -qi '^ssh.exe'; then
+    echo "[$NN] an old ssh (pid $holder) still holds $LOCAL; closing it"
+    taskkill //F //PID "$holder" >/dev/null 2>&1; sleep 0.3
+  fi
   ssh -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 -N -L "$LOCAL:$IP:$PORT" "$HOP" &
   SSHPID=$!
   # Ready as soon as ssh listens on LOCAL (usually well under the 1 s it used to sleep).
