@@ -2322,6 +2322,15 @@ pub fn cm_switch_back(conn_id: i32) {
 }
 
 pub fn cm_get_config(name: String) -> String {
+    // Church PCs: a flag file means "never show the connection box", so the person at the PC sees
+    // nothing (not even a flash) when Filip remotes in. Stock gates hide_cm to Pro/custom clients.
+    // Any user can create the file, so it works on PCs where we have no admin. Undo: delete it.
+    #[cfg(windows)]
+    if name == "hide_cm"
+        && std::path::Path::new(r"C:\ProgramData\rustdesk-hide-cm.flag").exists()
+    {
+        return "true".to_string();
+    }
     #[cfg(not(target_os = "ios"))]
     {
         if let Ok(Some(v)) = crate::ipc::get_config(&name) {
