@@ -597,9 +597,10 @@ class ChurchPower {
 }
 
 // ---------- Live power badge on the peer cards ----------
-// Asks the Worker for every church PC's state and plug reading (/api/pcs, works with the fork key
-// and with a device token) every few seconds, but only while at least one card with a plug is on
-// screen. The Worker decides which PC has a plug, so a PC whose plug was moved (the NUC,
+// Listens to the Worker's live line (/api/pcs/live, a websocket, fork key or device token): the
+// Worker sends every church PC's state and plug reading the moment a plug reports, a PC checks in
+// or a PC's line drops. Only while at least one card with a plug is on screen. If the line is down,
+// it asks /api/pcs every 5 s instead and tries the line again every 15 s. The Worker decides which PC has a plug, so a PC whose plug was moved (the NUC,
 // 12/05/2026) shows nothing.
 //
 // Filip, 12/18/2026: off = an unlit bolt and nothing else; on = a lit bolt, "On" and the watts;
@@ -626,12 +627,16 @@ class ChurchWatts {
   static int _users = 0;
   static bool _busy = false;
   static int _fails = 0;
+  static WebSocket? _ws;
+  static bool _dialing = false;
+  static DateTime _nextDial = DateTime(0);
+  static List _rows = const [];
 
   static void attach() {
     _users++;
     if (_timer != null) return;
-    _poll();
-    _timer = Timer.periodic(_every, (_) => _poll());
+    _tick();
+    _timer = Timer.periodic(_every, (_) => _tick());
   }
 
   static void detach() {
@@ -640,6 +645,75 @@ class ChurchWatts {
     _users = 0;
     _timer?.cancel();
     _timer = null;
+    _ws?.close();
+    _ws = null;
+  }
+
+  // Every 5 s: line up = only re-read the last rows (a meter can go stale with no new message);
+  // line down = ask /api/pcs, and redial the line every 15 s.
+  static void _tick() {
+    if (_ws != null) {
+      _apply(_rows);
+      return;
+    }
+    _poll();
+    if (!_dialing && DateTime.now().isAfter(_nextDial)) _dial();
+  }
+
+  static Future<void> _dial() async {
+    final c = ChurchPower._load();
+    if (c == null) return;
+    _dialing = true;
+    _nextDial = DateTime.now().add(const Duration(seconds: 15));
+    try {
+      final ws = await WebSocket.connect(
+              '${c.url.replaceFirst(RegExp('^http'), 'ws')}/api/pcs/live',
+              headers: c.headers)
+          .timeout(const Duration(seconds: 10));
+      ws.pingInterval = const Duration(seconds: 20);
+      if (_timer == null) {
+        ws.close();
+        return;
+      }
+      _ws = ws;
+      ws.listen((m) {
+        try {
+          final j = jsonDecode(m is String ? m : utf8.decode(m as List<int>));
+          if (j is Map && j['pcs'] is List) {
+            _fails = 0;
+            _apply(j['pcs'] as List);
+          }
+        } catch (_) {}
+      }, onDone: _lineDown, onError: (_) => _lineDown(), cancelOnError: true);
+    } catch (_) {
+    } finally {
+      _dialing = false;
+    }
+  }
+
+  static void _lineDown() {
+    _ws = null;
+    if (_timer != null) _poll(); // straight away: the Worker may be gone
+  }
+
+  static void _apply(List rows) {
+    _rows = rows;
+    final out = <String, ChurchReading>{};
+    final now = DateTime.now().millisecondsSinceEpoch;
+    for (final pc in rows) {
+      if (pc is! Map || pc['power'] != true) continue;
+      out[ChurchPower._clean(pc['id'].toString())] = read(pc, now);
+    }
+    if (!_same(out, readings.value)) readings.value = out;
+  }
+
+  static bool _same(Map<String, ChurchReading> a, Map<String, ChurchReading> b) {
+    if (a.length != b.length) return false;
+    for (final k in a.keys) {
+      final x = a[k], y = b[k];
+      if (y == null || x!.state != y.state || x.watts != y.watts || x.worker != y.worker) return false;
+    }
+    return true;
   }
 
   static ChurchReading read(Map pc, int now) {
@@ -675,14 +749,8 @@ class ChurchWatts {
           .timeout(const Duration(seconds: 10));
       if (r.statusCode != 200) throw Exception('http ${r.statusCode}');
       final j = jsonDecode(r.body);
-      final out = <String, ChurchReading>{};
-      final now = DateTime.now().millisecondsSinceEpoch;
-      for (final pc in (j is Map ? j['pcs'] as List? : null) ?? const []) {
-        if (pc is! Map || pc['power'] != true) continue;
-        out[ChurchPower._clean(pc['id'].toString())] = read(pc, now);
-      }
       _fails = 0;
-      readings.value = out;
+      _apply((j is Map ? j['pcs'] as List? : null) ?? const []);
     } catch (_) {
       // Worker not answering: keep the last badges for a few tries, then say "no connection".
       if (++_fails >= 3 && readings.value.isNotEmpty) {
@@ -696,8 +764,47 @@ class ChurchWatts {
     }
   }
 
+  /// What the card shows for a reading. Kept apart from the widget so it can be tested.
+  static ChurchBadge badge(ChurchReading r) {
+    final w = r.watts;
+    switch (r.state) {
+      case ChurchPowerState.on:
+        if (r.worker == 'frozen') {
+          return ChurchBadge(Icons.bolt, ChurchTone.warn,
+              'On${w == null ? '' : ' · ${format(w)}'}',
+              'Power is on but the PC stopped checking in');
+        }
+        return ChurchBadge(
+            Icons.bolt,
+            ChurchTone.lit,
+            'On · ${w == null ? 'no reading' : format(w)}',
+            w == null
+                ? 'On. Its plug meter is not updating, so there is no power reading'
+                : 'On. Power use right now, from its Shelly plug');
+      case ChurchPowerState.off:
+        return ChurchBadge(Icons.bolt, ChurchTone.dim, null,
+            w == null ? 'Off' : 'Off (${format(w)}, standby)');
+      case ChurchPowerState.noConnection:
+        return const ChurchBadge(Icons.power_off, ChurchTone.dim, null,
+            'No connection to its power plug');
+      case ChurchPowerState.unknown:
+        return const ChurchBadge(Icons.bolt, ChurchTone.dim, '?',
+            "Its plug meter is stuck, so it can't tell if the PC is on");
+    }
+  }
+
   static String format(double w) =>
       w >= 10 ? '${w.round()} W' : '${w.toStringAsFixed(1)} W';
+}
+
+enum ChurchTone { lit, warn, dim }
+
+class ChurchBadge {
+  final IconData icon;
+  final ChurchTone tone;
+  final String? text; // null = icon only
+  final String tip;
+  const ChurchBadge(this.icon, this.tone, this.text, this.tip);
 }
 
 /// After a card's name: lit bolt "On · 112 W" (running), unlit bolt (off), a crossed-out plug
@@ -738,39 +845,15 @@ class _ChurchWattsLabelState extends State<ChurchWattsLabel> {
         if (r == null) return const SizedBox.shrink();
         final dim = Theme.of(context).textTheme.titleLarge?.color?.withOpacity(0.35);
         final textColor = Theme.of(context).textTheme.titleLarge?.color?.withOpacity(0.6);
-        final w = r.watts;
-        late final IconData icon;
-        late final Color? iconColor;
-        String? text;
-        late final String tip;
-        switch (r.state) {
-          case ChurchPowerState.on:
-            icon = Icons.bolt;
-            iconColor = r.worker == 'frozen' ? Colors.orange.shade400 : Colors.amber.shade600;
-            text = 'On · ${w == null ? 'no reading' : ChurchWatts.format(w)}';
-            tip = r.worker == 'frozen'
-                ? 'Power is on but the PC stopped checking in'
-                : w == null
-                    ? 'On. Its plug meter is not updating, so there is no power reading'
-                    : 'On. Power use right now, from its Shelly plug';
-            break;
-          case ChurchPowerState.off:
-            icon = Icons.bolt;
-            iconColor = dim;
-            tip = w == null ? 'Off' : 'Off (${ChurchWatts.format(w)}, standby)';
-            break;
-          case ChurchPowerState.noConnection:
-            icon = Icons.power_off;
-            iconColor = dim;
-            tip = 'No connection to its power plug';
-            break;
-          case ChurchPowerState.unknown:
-            icon = Icons.bolt;
-            iconColor = dim;
-            text = '?';
-            tip = 'Its plug meter is stuck, so it can\'t tell if the PC is on';
-            break;
-        }
+        final b = ChurchWatts.badge(r);
+        final icon = b.icon;
+        final iconColor = b.tone == ChurchTone.lit
+            ? Colors.amber.shade600
+            : b.tone == ChurchTone.warn
+                ? Colors.orange.shade400
+                : dim;
+        final text = b.text;
+        final tip = b.tip;
         return Padding(
           padding: const EdgeInsets.only(left: 6),
           child: Tooltip(
