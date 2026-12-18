@@ -596,21 +596,26 @@ class ChurchPower {
   }
 }
 
-// ---------- Live watts on the peer cards ----------
-// Asks the Worker for every church PC's plug reading (/api/pcs, works with the
-// fork key and with a device token) every few seconds, but only while at least
-// one card showing watts is on screen. The Worker decides which PC has a plug,
-// so a PC whose plug was moved (the NUC, 12/05/2026) shows nothing.
+// ---------- Live power badge on the peer cards ----------
+// Asks the Worker for every church PC's state and plug reading (/api/pcs, works with the fork key
+// and with a device token) every few seconds, but only while at least one card with a plug is on
+// screen. The Worker decides which PC has a plug, so a PC whose plug was moved (the NUC,
+// 12/05/2026) shows nothing.
 //
-// The watts alone can lie: 12/18/2026 Projection was RUNNING while its plug's meter sat frozen at
-// "2.1 W", and Filip read the card as "off". So a PC that checks in with the Worker (state
-// "running") says "On", and a number is only shown while the meter is live (its energy total moved
-// in the last 5 minutes and the Worker does not call it stuck).
+// Filip, 12/18/2026: off = an unlit bolt and nothing else; on = a lit bolt, "On" and the watts;
+// plug not answering = a different icon. The watts alone can lie: that night Projection was
+// RUNNING while its plug's meter sat frozen at "2.1 W" and he read the card as off. So "on" comes
+// from the Worker's state (a PC that checks in is running), and a number is shown only while the
+// meter is live (its energy total moved in the last 5 minutes and the Worker does not call it
+// stuck). A running PC with a frozen meter says "On · no reading".
+
+enum ChurchPowerState { on, off, noConnection, unknown }
 
 class ChurchReading {
-  final double? watts; // null = no live number (meter frozen or not moving)
-  final bool running; // the PC checked in with the Worker recently
-  const ChurchReading(this.watts, this.running);
+  final ChurchPowerState state;
+  final double? watts; // null = no live number
+  final String worker; // the Worker's own state word, for the tooltip
+  const ChurchReading(this.state, this.watts, this.worker);
 }
 
 class ChurchWatts {
@@ -620,6 +625,7 @@ class ChurchWatts {
   static Timer? _timer;
   static int _users = 0;
   static bool _busy = false;
+  static int _fails = 0;
 
   static void attach() {
     _users++;
@@ -636,6 +642,28 @@ class ChurchWatts {
     _timer = null;
   }
 
+  static ChurchReading read(Map pc, int now) {
+    final st = pc['state']?.toString() ?? '';
+    final w = pc['watts'];
+    final at = pc['meterAt'];
+    final plugUp = pc['plugOnline'] == true;
+    final live = plugUp &&
+        pc['stuck'] != true &&
+        w is num &&
+        at is num &&
+        now - at.toInt() < _meterFresh.inMilliseconds;
+    final watts = live ? w.toDouble() : null;
+    // running = it checked in (or draws power); starting / frozen still have the power on.
+    if (st == 'running' || st == 'starting' || st == 'frozen') {
+      return ChurchReading(ChurchPowerState.on, watts, st);
+    }
+    if (st == 'unreachable' || !plugUp) {
+      return ChurchReading(ChurchPowerState.noConnection, null, st);
+    }
+    if (st == 'off') return ChurchReading(ChurchPowerState.off, watts, st);
+    return ChurchReading(ChurchPowerState.unknown, null, st); // stuck: can't tell
+  }
+
   static Future<void> _poll() async {
     if (_busy) return;
     final c = ChurchPower._load();
@@ -645,27 +673,24 @@ class ChurchWatts {
       final r = await http
           .get(Uri.parse('${c.url}/api/pcs'), headers: c.headers)
           .timeout(const Duration(seconds: 10));
-      if (r.statusCode != 200) return;
+      if (r.statusCode != 200) throw Exception('http ${r.statusCode}');
       final j = jsonDecode(r.body);
       final out = <String, ChurchReading>{};
       final now = DateTime.now().millisecondsSinceEpoch;
       for (final pc in (j is Map ? j['pcs'] as List? : null) ?? const []) {
         if (pc is! Map || pc['power'] != true) continue;
-        final running = pc['state'] == 'running';
-        final w = pc['watts'];
-        final at = pc['meterAt'];
-        final live = pc['plugOnline'] == true &&
-            pc['stuck'] != true &&
-            w is num &&
-            at is num &&
-            now - at.toInt() < _meterFresh.inMilliseconds;
-        if (!running && !live) continue;
-        out[ChurchPower._clean(pc['id'].toString())] =
-            ChurchReading(live ? (w as num).toDouble() : null, running);
+        out[ChurchPower._clean(pc['id'].toString())] = read(pc, now);
       }
+      _fails = 0;
       readings.value = out;
     } catch (_) {
-      // Offline or the Worker is busy: keep the last numbers, try again soon.
+      // Worker not answering: keep the last badges for a few tries, then say "no connection".
+      if (++_fails >= 3 && readings.value.isNotEmpty) {
+        readings.value = {
+          for (final k in readings.value.keys)
+            k: const ChurchReading(ChurchPowerState.noConnection, null, 'unreachable')
+        };
+      }
     } finally {
       _busy = false;
     }
@@ -675,8 +700,8 @@ class ChurchWatts {
       w >= 10 ? '${w.round()} W' : '${w.toStringAsFixed(1)} W';
 }
 
-/// "⚡ On · 112 W" after a card's name, live. "⚡ On" when the PC checks in but its meter is
-/// frozen. Empty for a PC with no plug.
+/// After a card's name: lit bolt "On · 112 W" (running), unlit bolt (off), a crossed-out plug
+/// (plug or power website not answering). Empty for a PC with no plug.
 class ChurchWattsLabel extends StatefulWidget {
   final String peerId;
   const ChurchWattsLabel(this.peerId, {Key? key}) : super(key: key);
@@ -711,28 +736,55 @@ class _ChurchWattsLabelState extends State<ChurchWattsLabel> {
       builder: (context, map, _) {
         final r = map[ChurchPower._clean(widget.peerId)];
         if (r == null) return const SizedBox.shrink();
+        final dim = Theme.of(context).textTheme.titleLarge?.color?.withOpacity(0.35);
+        final textColor = Theme.of(context).textTheme.titleLarge?.color?.withOpacity(0.6);
         final w = r.watts;
-        final text = r.running
-            ? (w == null ? 'On' : 'On · ${ChurchWatts.format(w)}')
-            : ChurchWatts.format(w!);
-        final color =
-            Theme.of(context).textTheme.titleLarge?.color?.withOpacity(0.6);
+        late final IconData icon;
+        late final Color? iconColor;
+        String? text;
+        late final String tip;
+        switch (r.state) {
+          case ChurchPowerState.on:
+            icon = Icons.bolt;
+            iconColor = r.worker == 'frozen' ? Colors.orange.shade400 : Colors.amber.shade600;
+            text = 'On · ${w == null ? 'no reading' : ChurchWatts.format(w)}';
+            tip = r.worker == 'frozen'
+                ? 'Power is on but the PC stopped checking in'
+                : w == null
+                    ? 'On. Its plug meter is not updating, so there is no power reading'
+                    : 'On. Power use right now, from its Shelly plug';
+            break;
+          case ChurchPowerState.off:
+            icon = Icons.bolt;
+            iconColor = dim;
+            tip = w == null ? 'Off' : 'Off (${ChurchWatts.format(w)}, standby)';
+            break;
+          case ChurchPowerState.noConnection:
+            icon = Icons.power_off;
+            iconColor = dim;
+            tip = 'No connection to its power plug';
+            break;
+          case ChurchPowerState.unknown:
+            icon = Icons.bolt;
+            iconColor = dim;
+            text = '?';
+            tip = 'Its plug meter is stuck, so it can\'t tell if the PC is on';
+            break;
+        }
         return Padding(
           padding: const EdgeInsets.only(left: 6),
           child: Tooltip(
-          message: r.running
-              ? (w == null
-                  ? 'Running (it checked in). Its plug meter is not updating, so no watts shown'
-                  : 'Running (it checked in). Power use right now, from its Shelly plug')
-              : 'Power use right now, from its Shelly plug',
-          waitDuration: const Duration(milliseconds: 600),
-          child: Row(mainAxisSize: MainAxisSize.min, children: [
-            Icon(Icons.bolt, size: 13, color: Colors.amber.shade600),
-            const SizedBox(width: 1),
-            Text(text,
-                style: TextStyle(fontSize: 11, color: color)),
-          ]),
-        ));
+            message: tip,
+            waitDuration: const Duration(milliseconds: 600),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              Icon(icon, size: 13, color: iconColor),
+              if (text != null) ...[
+                const SizedBox(width: 1),
+                Text(text, style: TextStyle(fontSize: 11, color: textColor)),
+              ],
+            ]),
+          ),
+        );
       },
     );
   }
