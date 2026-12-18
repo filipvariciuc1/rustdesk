@@ -601,10 +601,22 @@ class ChurchPower {
 // fork key and with a device token) every few seconds, but only while at least
 // one card showing watts is on screen. The Worker decides which PC has a plug,
 // so a PC whose plug was moved (the NUC, 12/05/2026) shows nothing.
+//
+// The watts alone can lie: 12/18/2026 Projection was RUNNING while its plug's meter sat frozen at
+// "2.1 W", and Filip read the card as "off". So a PC that checks in with the Worker (state
+// "running") says "On", and a number is only shown while the meter is live (its energy total moved
+// in the last 5 minutes and the Worker does not call it stuck).
+
+class ChurchReading {
+  final double? watts; // null = no live number (meter frozen or not moving)
+  final bool running; // the PC checked in with the Worker recently
+  const ChurchReading(this.watts, this.running);
+}
 
 class ChurchWatts {
   static const _every = Duration(seconds: 5);
-  static final readings = ValueNotifier<Map<String, double>>({});
+  static const _meterFresh = Duration(minutes: 5);
+  static final readings = ValueNotifier<Map<String, ChurchReading>>({});
   static Timer? _timer;
   static int _users = 0;
   static bool _busy = false;
@@ -635,13 +647,21 @@ class ChurchWatts {
           .timeout(const Duration(seconds: 10));
       if (r.statusCode != 200) return;
       final j = jsonDecode(r.body);
-      final out = <String, double>{};
+      final out = <String, ChurchReading>{};
+      final now = DateTime.now().millisecondsSinceEpoch;
       for (final pc in (j is Map ? j['pcs'] as List? : null) ?? const []) {
-        if (pc is! Map || pc['power'] != true || pc['plugOnline'] != true) {
-          continue;
-        }
+        if (pc is! Map || pc['power'] != true) continue;
+        final running = pc['state'] == 'running';
         final w = pc['watts'];
-        if (w is num) out[ChurchPower._clean(pc['id'].toString())] = w.toDouble();
+        final at = pc['meterAt'];
+        final live = pc['plugOnline'] == true &&
+            pc['stuck'] != true &&
+            w is num &&
+            at is num &&
+            now - at.toInt() < _meterFresh.inMilliseconds;
+        if (!running && !live) continue;
+        out[ChurchPower._clean(pc['id'].toString())] =
+            ChurchReading(live ? (w as num).toDouble() : null, running);
       }
       readings.value = out;
     } catch (_) {
@@ -655,7 +675,8 @@ class ChurchWatts {
       w >= 10 ? '${w.round()} W' : '${w.toStringAsFixed(1)} W';
 }
 
-/// "⚡ 112 W" after a card's name, live. Empty for a PC with no plug.
+/// "⚡ On · 112 W" after a card's name, live. "⚡ On" when the PC checks in but its meter is
+/// frozen. Empty for a PC with no plug.
 class ChurchWattsLabel extends StatefulWidget {
   final String peerId;
   const ChurchWattsLabel(this.peerId, {Key? key}) : super(key: key);
@@ -685,22 +706,30 @@ class _ChurchWattsLabelState extends State<ChurchWattsLabel> {
   @override
   Widget build(BuildContext context) {
     if (!_hasPlug) return const SizedBox.shrink();
-    return ValueListenableBuilder<Map<String, double>>(
+    return ValueListenableBuilder<Map<String, ChurchReading>>(
       valueListenable: ChurchWatts.readings,
       builder: (context, map, _) {
-        final w = map[ChurchPower._clean(widget.peerId)];
-        if (w == null) return const SizedBox.shrink();
+        final r = map[ChurchPower._clean(widget.peerId)];
+        if (r == null) return const SizedBox.shrink();
+        final w = r.watts;
+        final text = r.running
+            ? (w == null ? 'On' : 'On · ${ChurchWatts.format(w)}')
+            : ChurchWatts.format(w!);
         final color =
             Theme.of(context).textTheme.titleLarge?.color?.withOpacity(0.6);
         return Padding(
           padding: const EdgeInsets.only(left: 6),
           child: Tooltip(
-          message: 'Power use right now, from its Shelly plug',
+          message: r.running
+              ? (w == null
+                  ? 'Running (it checked in). Its plug meter is not updating, so no watts shown'
+                  : 'Running (it checked in). Power use right now, from its Shelly plug')
+              : 'Power use right now, from its Shelly plug',
           waitDuration: const Duration(milliseconds: 600),
           child: Row(mainAxisSize: MainAxisSize.min, children: [
             Icon(Icons.bolt, size: 13, color: Colors.amber.shade600),
             const SizedBox(width: 1),
-            Text(ChurchWatts.format(w),
+            Text(text,
                 style: TextStyle(fontSize: 11, color: color)),
           ]),
         ));
