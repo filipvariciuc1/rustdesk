@@ -1,6 +1,6 @@
 $ProgressPreference='SilentlyContinue';$ip='__IP__';$old=__OLD__;$ms=__MS__;$sw=[Diagnostics.Stopwatch]::StartNew()
 # Template, not run as a file: church-tablet.sh swaps __IP__, __OLD__ (last adb port, 0 = none)
-# and __MS__ (time budget) and sends this to the Projection PC as -EncodedCommand
+# and __MS__ (time budget) and sends this to the hop PC (church-tablet.sh HOPS) as -EncodedCommand
 # (PowerShell 5.1). Keep it ASCII.
 # 1. Knocks on the old port with an adb CNXN: still there = "port OLD" at once.
 # 2. Else asks the tablet itself (unicast mDNS from a random UDP port, multicast every 3rd

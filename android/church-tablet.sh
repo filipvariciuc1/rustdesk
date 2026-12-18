@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Open a church tablet (00 = Director, 01-30 = fleet) over the free Projection-PC path.
+# Open a church tablet (00 = Director, 01-30 = fleet) through the first church PC that is on (see HOPS).
 #   bash android/church-tablet.sh 00
 # Why this exists: scrcpy-church.sh picks the FIRST high listening port, but a tablet
 # can listen on two (the Director had 41213 = some app, 33761 = adbd, 12/03/2026), and
@@ -27,22 +27,35 @@ cd "$SA" || exit 1
 export SONGALERT_RELAY_URL=${SONGALERT_RELAY_URL:-https://songalert-relay-5kkhc5nkza-uc.a.run.app}
 LOCAL=$((15500 + 10#$NN))
 SERIAL=127.0.0.1:$LOCAL
-TITLE="Tablet $NN - free via Projection"
+TITLE="Tablet $NN - free via Projection"   # must equal "title" in church-android.json: never change it, whatever PC is the hop
 CACHE="$(cygpath -u "${TEMP:-/tmp}" 2>/dev/null || echo /tmp)/rd-church-$NN.addr"
 NOMDNS="${CACHE%.addr}.nomdns"   # this tablet never answers mDNS (the Director)
 MISS="${CACHE%.addr}.mdnsmiss"   # IP that heard no mDNS reply at all, until the relay confirms it
 SSHPID=""
+# HOP: the church PC every ssh below goes through, the first of these that answers (Filip
+# 12/17/2026: Projection was off, NUC and Transmisie on, the tab hung). All three sit on the
+# church Wi-Fi LAN and run PowerShell. Transmisie (church-stream) is left out on purpose: it
+# is only reachable through the NUC (ProxyJump), so it never helps when the NUC is off.
+# Translation (church-trans) is untested as a hop (it was off when this was written).
+HOPS="church-proj church-nuc church-trans"
+pick_hop() {
+  local h
+  for h in $HOPS; do
+    timeout 6 ssh -o ConnectTimeout=3 -o BatchMode=yes "$h" exit >/dev/null 2>&1 && { echo "$h"; return 0; }
+  done
+  return 1
+}
 ts() { date +%H:%M:%S.%3N; }
 # warm: wake the relay (Cloud Run) now, so the real call a few seconds later misses the cold
 # start that made the first try fail (12/03/2026: 6.3 s, then "non-101").
 warm() { curl -s -o /dev/null --max-time 15 "$SONGALERT_RELAY_URL" >/dev/null 2>&1 & }
 
-# knock IP PORTS: prints the first port that answers an adb CNXN, from the Projection PC.
+# knock IP PORTS: prints the first port that answers an adb CNXN, from the hop PC.
 knock() {
-  ssh -o ConnectTimeout=8 -o BatchMode=yes church-proj "powershell -NoProfile -Command \"\$b=[byte[]](67,78,88,78,1,0,0,1,0,0,4,0,7,0,0,0,50,2,0,0,188,177,167,177,104,111,115,116,58,58,0); foreach(\$p in @($2)){ try { \$c=New-Object Net.Sockets.TcpClient; \$c.Connect('$1',\$p); \$s=\$c.GetStream(); \$s.ReadTimeout=2500; \$s.Write(\$b,0,\$b.Length); \$r=New-Object byte[] 4; if(\$s.Read(\$r,0,4) -eq 4 -and [Text.Encoding]::ASCII.GetString(\$r) -match 'STLS|AUTH|CNXN'){ \$c.Close(); \$p; break }; \$c.Close() } catch {} }\"" 2>/dev/null | tr -d '\r' | grep -oE '^[0-9]+$' | head -1
+  ssh -o ConnectTimeout=8 -o BatchMode=yes "$HOP" "powershell -NoProfile -Command \"\$b=[byte[]](67,78,88,78,1,0,0,1,0,0,4,0,7,0,0,0,50,2,0,0,188,177,167,177,104,111,115,116,58,58,0); foreach(\$p in @($2)){ try { \$c=New-Object Net.Sockets.TcpClient; \$c.Connect('$1',\$p); \$s=\$c.GetStream(); \$s.ReadTimeout=2500; \$s.Write(\$b,0,\$b.Length); \$r=New-Object byte[] 4; if(\$s.Read(\$r,0,4) -eq 4 -and [Text.Encoding]::ASCII.GetString(\$r) -match 'STLS|AUTH|CNXN'){ \$c.Close(); \$p; break }; \$c.Close() } catch {} }\"" 2>/dev/null | tr -d '\r' | grep -oE '^[0-9]+$' | head -1
 }
 
-# find_port IP OLD MS: one ssh call to the Projection PC. Prints OLD when adb still answers
+# find_port IP OLD MS: one ssh call to the hop PC. Prints OLD when adb still answers
 # there, else the port the tablet names over mDNS within MS ms (only once adb answers on it),
 # else nothing. A tablet with the .nomdns marker only gets the knock on OLD.
 find_port() {
@@ -53,7 +66,7 @@ find_port() {
   fi
   enc=$(sed -e "s/__IP__/$1/" -e "s/__OLD__/${2:-0}/" -e "s/__MS__/${3:-3000}/" "$HERE/church-mdns.ps1" \
     | iconv -f utf-8 -t utf-16le | base64 -w0)
-  out=$(ssh -o ConnectTimeout=8 -o BatchMode=yes church-proj "powershell -NoProfile -NonInteractive -EncodedCommand $enc" 2>/dev/null | tr -d '\r')
+  out=$(ssh -o ConnectTimeout=8 -o BatchMode=yes "$HOP" "powershell -NoProfile -NonInteractive -EncodedCommand $enc" 2>/dev/null | tr -d '\r')
   if echo "$out" | grep -q 'heard=0 '; then echo "$1" > "$MISS"; else rm -f "$MISS"; fi
   echo "$out" | grep -oE '^port [0-9]+' | cut -d' ' -f2 | head -1
 }
@@ -90,13 +103,13 @@ lookup() {
   echo "$OUT" | grep -E 'TLSPORT|LISTEN' | tr -s ' ' | sed "s/^/[$NN]   /"
   # Candidates: adbd's own port first, then every high wildcard port. Even the property can
   # name a dead listener (Director 12/03/2026: property 41213 silent, 33761 answered), so
-  # knock on each from the Projection PC (free, no relay) and keep the first that answers
+  # knock on each from the hop PC (free, no relay) and keep the first that answers
   # an adb CNXN with STLS/AUTH/CNXN.
   CANDS=$( { echo "$OUT" | grep -oE 'TLSPORT=[0-9]+' | cut -d= -f2
              echo "$OUT" | grep LISTEN | grep -vE '127\.0\.0\.1|::1' | grep -oE '(\*|\[::\]|0\.0\.0\.0):[0-9]+' \
                | grep -oE '[0-9]+$' | awk '$1>=30000 && $1<=65535'; } | awk 'NF && !seen[$0]++' | tr '\n' ',' | sed 's/,$//')
   if [ -n "$IP" ] && [ -n "$CANDS" ]; then
-    echo "[$NN] knocking on ports $CANDS from the Projection PC..."
+    echo "[$NN] knocking on ports $CANDS from $HOP..."
     PORT=$(knock "$IP" "$CANDS")
     [ -z "$PORT" ] && echo "[$NN] no port answered like adb; trying the first one anyway"
     PORT=${PORT:-${CANDS%%,*}}
@@ -112,7 +125,7 @@ lookup() {
   fi
 }
 
-# tunnel: a fresh ssh forward LOCAL -> IP:PORT through the Projection PC.
+# tunnel: a fresh ssh forward LOCAL -> IP:PORT through the hop PC.
 # Not an ssh ControlMaster: Git Bash's ssh cannot run commands over one, and its
 # -O forward/cancel took 60-660 ms each while video flowed through it (12/03/2026): no gain
 # over this ~600 ms login, and a hard-killed tab would leave the master holding LOCAL.
@@ -120,8 +133,8 @@ tunnel() {
   [ -n "$SSHPID" ] && { kill "$SSHPID" 2>/dev/null; wait "$SSHPID" 2>/dev/null; }  # frees LOCAL
   adb disconnect "$SERIAL" >/dev/null 2>&1
   echo "$IP $PORT" > "$CACHE"
-  echo "[$NN] tablet at $IP:$PORT -> local $SERIAL via church-proj"
-  ssh -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 -N -L "$LOCAL:$IP:$PORT" church-proj &
+  echo "[$NN] tablet at $IP:$PORT -> local $SERIAL via $HOP"
+  ssh -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 -N -L "$LOCAL:$IP:$PORT" "$HOP" &
   SSHPID=$!
   # Ready as soon as ssh listens on LOCAL (usually well under the 1 s it used to sleep).
   local i
@@ -139,7 +152,7 @@ trap cleanup EXIT INT TERM
 attach() {
   local n=${1:-10} i
   for ((i = 0; i < n; i++)); do
-    kill -0 "$SSHPID" 2>/dev/null || { echo "ssh tunnel died (port $LOCAL busy, or Projection off)"; return 1; }
+    kill -0 "$SSHPID" 2>/dev/null || { echo "ssh tunnel died (port $LOCAL busy, or $HOP went off)"; return 1; }
     # A fresh "connected to" means the TLS handshake with adbd went through: good enough
     # (scrcpy fails at once if not, and the loop retries). "already connected" may be a
     # stale transport over a dead tunnel, so that one gets a real shell command.
@@ -154,6 +167,8 @@ attach() {
   return 1
 }
 
+HOP=$(pick_hop) || { echo "No church PC answers (Projection, NUC and Translation are all off or unreachable)."; exit 1; }
+echo "[$NN] going through $HOP at $(ts)"
 lookup
 tunnel
 attach || exit 1
@@ -196,6 +211,9 @@ while :; do
   fi
   echo "[$NN] looking up its new port with the relay at $(ts)"
   rm -f "$CACHE"
+  # The hop PC itself may have gone off mid-session: pick again (first one that answers).
+  HOP=$(pick_hop) || { echo "No church PC answers any more (Projection, NUC and Translation)."; exit 1; }
+  echo "[$NN] going through $HOP"
   lookup
   tunnel
   attach || exit 1
