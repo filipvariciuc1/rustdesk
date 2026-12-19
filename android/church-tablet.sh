@@ -201,7 +201,9 @@ quick=0
 while :; do
   started=$(date +%s)
   echo "[$NN] scrcpy starting at $(ts)"
-  scrcpy -s "$SERIAL" --max-size 1024 --video-bit-rate 2M --window-title "$TITLE"
+  # 1920 / 8M (was 1024 / 2M = 640x1024 from a 1840x2944 panel: text was mush, Filip 12/19/2026).
+  # The hop to Projection is a direct Tailscale link; the screen is mostly still, so 8M is a cap, not a steady rate.
+  scrcpy -s "$SERIAL" --max-size 1920 --video-bit-rate 8M --window-title "$TITLE"
   rc=$?
   [ "$rc" -eq 0 ] && exit 0
   echo "[$NN] scrcpy ended by itself (exit $rc) at $(ts); reopening"
