@@ -198,14 +198,24 @@ export ADB
 # Reopen at once on the same tunnel; if adb no longer answers there, find the new port
 # and open a new tunnel. 5 quick drops in a row = give up and let the tab say so.
 quick=0
+# H.265 at 4M (12/20/2026): looks the same as H.264 at 8M (A/B on the Director) with half the data.
+# The road (adb over ssh over Tailscale, hop on Wi-Fi) carried only 5-6 Mbit/s, so 8M queued
+# frames = lag. 1920 stays (1024 made text mush, Filip 12/19/2026). A tablet with no H.265
+# encoder fails at once with an encoder error: drop to H.264 for the rest of this tab.
+CODEC=h265
+SLOG="$(cygpath -u "${TEMP:-/tmp}" 2>/dev/null || echo /tmp)/rd-church-$NN.scrcpy.log"
 while :; do
   started=$(date +%s)
-  echo "[$NN] scrcpy starting at $(ts)"
-  # 1920 / 8M (was 1024 / 2M = 640x1024 from a 1840x2944 panel: text was mush, Filip 12/19/2026).
-  # The hop to Projection is a direct Tailscale link; the screen is mostly still, so 8M is a cap, not a steady rate.
-  scrcpy -s "$SERIAL" --max-size 1920 --video-bit-rate 8M --window-title "$TITLE"
-  rc=$?
+  echo "[$NN] scrcpy ($CODEC) starting at $(ts)"
+  scrcpy -s "$SERIAL" --video-codec "$CODEC" --max-size 1920 --video-bit-rate 4M --window-title "$TITLE" 2>&1 | tee "$SLOG"
+  rc=${PIPESTATUS[0]}
   [ "$rc" -eq 0 ] && exit 0
+  # Only a fast fail counts: a later drop (lock screen) also logs a MediaCodec error.
+  if [ "$CODEC" = h265 ] && [ $(( $(date +%s) - started )) -lt 8 ] && grep -qiE "hevc|h265|encoder" "$SLOG"; then
+    echo "[$NN] no H.265 here; using H.264"
+    CODEC=h264
+    continue
+  fi
   echo "[$NN] scrcpy ended by itself (exit $rc) at $(ts); reopening"
   [ $(( $(date +%s) - started )) -lt 10 ] && quick=$((quick + 1)) || quick=0
   [ "$quick" -ge 5 ] && { echo "$NN keeps dropping. Check its Wi-Fi."; exit 1; }
