@@ -670,6 +670,15 @@ fn start_grab_loop() {
         let try_handle_keyboard = move |event: Event, key: Key, is_press: bool| -> Option<Event> {
             // fix #2211：CAPS LOCK don't work
             if key == Key::CapsLock || key == Key::NumLock {
+                // Map mode: also send Caps Lock itself, so the peer sees the press the moment it
+                // happens (NUC seat sign-in box shows "Caps Lock is on" before any letter is typed).
+                // The local OS still gets the key, so the local Caps light and state stay right.
+                if key == Key::CapsLock
+                    && KEYBOARD_HOOKED.load(Ordering::SeqCst)
+                    && get_keyboard_mode() == "map"
+                {
+                    client::process_event("map", &event, None);
+                }
                 return Some(event);
             }
 
