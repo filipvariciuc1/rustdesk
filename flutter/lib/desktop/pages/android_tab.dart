@@ -85,6 +85,14 @@ class AndroidSession {
   Timer? _secureTick;
   bool _secureBusy = false;
 
+  /// The lock screen shows; the bar says so. With a saved PIN
+  /// (device.pinVault) the tab types it by itself, once per lock, and only
+  /// while this window is in front, so a tab left open never keeps the
+  /// device awake. A wrong PIN is never tried twice (lockout).
+  final locked = false.obs;
+  final lockNote = ''.obs;
+  bool _autoTried = false;
+
   AndroidSession._(this.key, this.device, this.windowId, this.selected);
 
   static AndroidSession open(String key, AndroidDevice device,
@@ -223,6 +231,34 @@ class AndroidSession {
     _secureTick?.cancel();
     _secureTick = null;
     secure.value = false;
+    locked.value = false;
+    lockNote.value = '';
+  }
+
+  bool get _inFront {
+    final fg = win32.GetForegroundWindow();
+    return fg != 0 && (fg == _tab || fg == _hwnd);
+  }
+
+  /// Types the saved PIN (droid-pin.sh unlock). The PIN never passes
+  /// through here: the script reads it from the vault itself.
+  Future<void> _autoUnlock() async {
+    _autoTried = true;
+    lockNote.value = 'Locked. Unlocking with your saved PIN...';
+    final last =
+        await _runPin(['unlock', device.pinVault!, ..._padSerials], 'unlock');
+    if (_closed) return;
+    if (last == 'OK' || last.startsWith('OK ')) {
+      locked.value = false;
+      lockNote.value = '';
+      return;
+    }
+    lockNote.value = last.isEmpty
+        ? 'Could not unlock it. Type the PIN on the pad.'
+        : last;
+    padNote.value = lockNote.value;
+    padError.value = true;
+    padOpen.value = true;
   }
 
   /// Asks the device whether its window in front is FLAG_SECURE. Only while
@@ -238,10 +274,28 @@ class AndroidSession {
     final last = await _runPin(['secure', ..._padSerials], 'secure');
     _secureBusy = false;
     if (_secureTick == null) return; // stopped meanwhile
-    if (last == 'OK secure') {
-      secure.value = true;
-    } else if (last == 'OK') {
+    if (last == 'OK locked') {
       secure.value = false;
+      locked.value = true;
+      final auto = device.pinVault != null &&
+          !_autoTried &&
+          !padBusy.value &&
+          !_padSending &&
+          _inFront;
+      if (auto) {
+        _secureBusy = true;
+        await _autoUnlock();
+        _secureBusy = false;
+      } else if (!_autoTried) {
+        lockNote.value = 'Locked. Open the PIN pad to unlock it.';
+      }
+      return;
+    }
+    if (last == 'OK secure' || last == 'OK') {
+      secure.value = last == 'OK secure';
+      locked.value = false;
+      lockNote.value = '';
+      _autoTried = false; // unlocked: the next lock gets one try again
     } // anything else (no answer): keep what it was
   }
 
@@ -645,17 +699,23 @@ class AndroidTabView extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 6),
       child: Row(children: [
         Expanded(
-          child: Obx(() => session.secure.value
-              ? const Padding(
-                  padding: EdgeInsets.only(left: 6),
-                  child: Text(
-                    'The app on screen blocks copying, so the picture is black.',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: Colors.white70, fontSize: 13),
-                  ),
-                )
-              : const SizedBox.shrink()),
+          child: Obx(() {
+            final text = session.lockNote.value.isNotEmpty
+                ? session.lockNote.value
+                : session.secure.value
+                    ? 'The app on screen blocks copying, so the picture is black.'
+                    : '';
+            if (text.isEmpty) return const SizedBox.shrink();
+            return Padding(
+              padding: const EdgeInsets.only(left: 6),
+              child: Text(
+                text,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: Colors.white70, fontSize: 13),
+              ),
+            );
+          }),
         ),
         TextButton.icon(
         onPressed: session.padToggle,

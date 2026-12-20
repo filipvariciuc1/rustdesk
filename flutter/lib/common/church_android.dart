@@ -8,7 +8,9 @@
 //       "command": ["bash.exe", "droid-open.sh", "<finder.sh>", "<title>"],
 //       "title": "RD OnePlus 15",        (the scrcpy window title to look for)
 //       "serials": ["<adb serial>"],     (for the online dot)
-//       "timeout": 60 } ] }              (seconds to wait for the window)
+//       "timeout": 60,                   (seconds to wait for the window)
+//       "pinVault": "<vault name>" } ] } (optional: lock PIN in Filip's DPAPI
+//                                         vault; the tab types it by itself)
 //
 // The command must end up showing a window with exactly that title (scrcpy
 // --window-title). desktop/pages/android_tab.dart places it inside a tab.
@@ -36,10 +38,13 @@ class AndroidDevice {
   // PC, empty = PC only), and whether opening it wakes the screen.
   final String? addr;
   final bool? power;
+  // Name of the lock PIN in the vault (`vault pipe <name>`). The PIN itself
+  // never sits in this file, the config or a log.
+  final String? pinVault;
 
   AndroidDevice(this.id, this.name, this.title, this.command, this.serials,
       this.timeout,
-      [this.addr, this.power]);
+      [this.addr, this.power, this.pinVault]);
 
   static AndroidDevice? fromJson(dynamic j) {
     if (j is! Map) return null;
@@ -50,7 +55,7 @@ class AndroidDevice {
     if (command.isEmpty) return null;
     final serials = j['serials'];
     final timeout = j['timeout'];
-    final addr = j['addr'], power = j['power'];
+    final addr = j['addr'], power = j['power'], pinVault = j['pinVault'];
     return AndroidDevice(
         id,
         name,
@@ -61,7 +66,8 @@ class AndroidDevice {
             : const [],
         timeout is int && timeout > 0 ? timeout : 60,
         addr is String ? addr : null,
-        power is bool ? power : null);
+        power is bool ? power : null,
+        pinVault is String && pinVault.isNotEmpty ? pinVault : null);
   }
 }
 
