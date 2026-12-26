@@ -1,0 +1,115 @@
+# rustdesk-power (Filip's RustDesk fork, branch `power-buttons`)
+
+## Release: Filip's PC and phone always run the newest build (permanent rule, 12/04/2026)
+- Filip: "make sure theyre always up to date as you are fixing and tweaking and releasing new ones to my phone/pc".
+- Every commit on `power-buttons` releases by itself: `.git/hooks/post-commit` runs task `RustDeskPowerReleaseNow`
+  = `./release.sh` (builds only what changed: Rust dll by git fingerprint, PC app, phone APK with the next
+  build number; then installs both and checks them). For a change you want on his devices before committing,
+  run `./release.sh` yourself in the background. Log: `latest.txt` in
+  `C:/Users/Filip/.claude/logs-safe-to-delete/rustdesk-power/release/`; state in `.git/release-state`.
+- It never installs over a live RustDesk session on the PC (`release-helper.ps1 -Do busy`: TCP links or tab
+  programs) or while the phone app is on screen: it marks it pending and task `RustDeskPowerRelease`
+  (every 15 min, `--install-pending`) retries. Phone over the relay only on Wi-Fi.
+- The phone's Rust (`librustdesk.so`) is a prebuilt: a Rust-only change reaches the PC only.
+- Phone versionCode = 2000 + `--build-number` (arm64 split). The phone went to 4074 on 12/04/2026 and is on **4092** (12/20/2026, `.git/release-state`) (a release.sh
+  bug passed 2074); it cannot go back down without an uninstall (never), so 4xxx is now normal and release.sh
+  just takes the next number.
+- Fresh clone or lost hook: `./release.sh --setup`. Undo: delete `.git/hooks/post-commit`,
+  `Unregister-ScheduledTask RustDeskPowerRelease,RustDeskPowerReleaseNow -Confirm:$false`.
+
+## Build (Windows)
+- Flutter **3.24.5 only**: `PATH=/c/dev/tools/flutter-rustdesk/bin:$PATH flutter build windows --release`
+  from `flutter/`. Dart/C++ only takes ~40 s. Never run `flutter_rust_bridge_codegen`.
+- The running fork locks `flutter/build/windows/x64/runner/Release/*`. Before building, rename
+  each locked file to `*.old-running` and copy it back (see the loop in git history / handoffs),
+  then stop the fork (`Get-Process rustdesk | ? Path -like 'C:\dev\*'`) and relaunch.
+- Never kill the stock `C:\Program Files\RustDesk\RustDesk.exe` (service).
+- Only the installed copy opens a window (`core_main.rs`, 12/05/2026): any other exe started with no
+  arguments (staging `%LOCALAPPDATA%\Programs\RustDesk-Power`, the dev build) starts the installed one
+  and quits, because it cannot reach the service ("Not ready", every PC offline). Dev runs: set
+  `CHURCH_DEV=1` (or `CHURCH_TEST_ANDROID`).
+
+## Traps
+- Almost every Dart file and `windows/runner/main.cpp` is **CRLF**. Edit with a CRLF-aware tool.
+- `flutter/pubspec.lock` carries changes that are not ours: never commit or stash it.
+  Commit by pathspec.
+- Push: `git ls-remote origin refs/heads/power-buttons` must equal the parent of the new commit,
+  then `git push origin power-buttons` (`pull --rebase` refuses while the tree is dirty).
+
+## Phone app (Android) + PC sync
+- Phone app id `church.maranatharo.rustdesk`, built with `android/build-phone.sh <scratch dir> <build number>`
+  (signing key from `vault`; build files restored on exit). Build numbers: see Release above (4xxx since 12/04/2026);
+  build, `adb install -r` only, never clear data or uninstall. Never commit `flutter/pubspec.lock`,
+  bridge files, jniLibs, `key.properties`, `church.jks`, or the applicationId/label edits.
+- Sync (`flutter/lib/common/church_sync.dart`) keeps recents + order, favorites, names, tabs, sort and
+  the Android devices list 1:1. Each app posts its doc to the cloud hub first (`kChurchSyncHub`,
+  Cloudflare Worker + D1 in `church-sync-hub/`), then the phone tries the PC on the LAN (`:21190`, never
+  21118). Works with the PC app closed or the PC off, phone on mobile data; at least one side needs
+  internet at a time. Never sync `hash`, passwords, `rdp_*`/`os-*`, `_opt`, `access_token`.
+- Free limits: PC posts every 5 s (~17.3k req/day), phone every 8 s while open; Workers free tier is
+  100k req/day; D1 writes only on change. Never Cloudflare KV (1k writes/day), never a paid plan.
+- Undo the hub: `cd church-sync-hub && npx wrangler delete church-sync` + `npx wrangler d1 delete church-sync`.
+  Never commit `church-sync-hub/.wrangler/`.
+- Peer names live in `peers/<id>.toml` under `[options]` as `alias = '...'` (absent = empty). On the
+  phone write as root with `cat tmp > file` (keeps owner `u0_a129`), never `sed -i` there. Git Bash
+  mangles `/data/...` adb paths: `export MSYS_NO_PATHCONV=1` first.
+- A phone in Doze (screen off) gives the app no internet, so it only syncs while open on screen (it
+  syncs on resume). For tests with the screen off: `cmd deviceidle tempwhitelist -d 60000 church.maranatharo.rustdesk`.
+- Test card for sync tests: `192.168.0.3` only, never church PC favorites, tablets, Casita or S24 cards.
+  Never write to the RustDesk address book (`POST /api/ab` overwrites it all).
+- The PC app is `C:\Program Files\RustDesk\RustDesk.exe`: UI = the process with a MainWindowHandle,
+  `CloseMainWindow()` closes it (21190 goes away), `Start-Process` reopens. Never kill the service.
+
+## Design notes
+- No separate start window: the hidden main window opens the remote tab window with a
+  "New tab" (`kComputersTabKey`) that is the stock `DesktopHomePage(asTab: true)`.
+  `asTab` skips the window method handler, quit listener and uni links (they belong to main).
+- Rust sends peer lists and online dots to the main window only; main forwards them to tab
+  windows (`forwardPeerEventsToTabs` in `computers_tab.dart`).
+- A second launch sends `rustdesk-church://home` to the running app (`main.cpp`).
+
+## Android tabs (scrcpy) traps
+- A device tab is scrcpy's own window, as an owned popup kept over the tab page (`flutter/lib/desktop/pages/android_tab.dart`). Never `SetParent` it.
+- Devices come from `%APPDATA%\RustDesk\config\church-android.json` (format in `flutter/lib/common/church_android.dart`). The Bash tool sees a shadow of AppData: read and write that file with PowerShell only.
+- Never show the devices as fake peers in Favorites (36 cards bury the PCs).
+- Never use scrcpy's bundled `adb.exe`, never `adb kill-server` (drops the relay forwards): `android/droid-open.sh` hands scrcpy the adb on PATH.
+- Never edit `C:\dev\SongAlert\tool\scrcpy-church.sh`; never scrcpy a church tablet over `remote-hands.mjs bridge` (750 MB/month cap).
+- No `uiautomator dump` or `monkey` on the OnePlus. The S24 is his wife's phone: never test-open it.
+- Never the `flutter` on PATH (3.44); only `C:/dev/tools/flutter-rustdesk/bin/flutter`.
+- A console program started straight from Dart pops a console window: go through `conhost.exe --headless` or Win32 calls.
+- The fork UI ignores posted clicks. Test switch: start the exe with `CHURCH_TEST_ANDROID=<device id>`; that device's tab opens 3 s later.
+- PowerShell passes `$null` to a `string` P/Invoke parameter as `""`: `FindWindow` needs `[NullString]::Value`.
+- Never name a class `AndroidView` (Flutter has one). The list is the "Android" peer tab (`AndroidPeersView`, `AndroidPeerCard`, `ChurchAndroid.peersModel`).
+- Church tablet cards (Director `00`, `01`-`30`) run `android/church-tablet.sh NN`, never `scrcpy-church.sh NN` straight: that script takes the FIRST high listening port, and a tablet can listen on two. The Director had `41213` (accepts TCP, never answers adb, even though `service.adb.tls.port` was empty) and `33761` (real adbd), 12/03/2026. The helper knocks on each from the Projection PC with an adb CNXN and keeps the one that answers. Director proven open from its card 12/03/2026 (look only: it is the worship director's live tablet, never click its picture).
+- A lock screen's PIN pad is FLAG_SECURE: every mirror (scrcpy too) shows it black, no flag fixes it. The tab's "PIN pad" button (`_AndroidPinPad`, `android/droid-pin.sh`) wakes the device, swipes up, and sends digits as key events (mouse, or the PC keyboard: digits, Backspace, Enter while the pad has focus; its buttons sit in `ExcludeFocus` so Enter always means OK); church tablets use serial `127.0.0.1:(15500+NN)`. conhost `--headless` drops the exit code: the script's last line `OK` means it worked. Director auto-unlock (Filip 12/19/2026, "make the PIN pad unlock it automatically"): its lock PIN is in the DPAPI vault as `songalert-director-pin`, named by `"pinVault"` in its church-android.json entry; `droid-pin.sh unlock <vault name> <serial>` reads it with `vault pipe` and taps each digit at its `content-desc` bounds. The tab tries it once per lock and only while its window is in front. Never write the PIN into the repo, church-android.json, a log or a commit; never retry a failed PIN in a loop; never auto-unlock a tab that is not in front (keeps the live Director awake). Test digits on Tablet 01 in `org.fossify.filemanager`'s search box (its Chrome is disabled; Settings search lands on the `io.zenzy.applock` app lock: never type digits into it).
+- Church tablets: 30 fleet (`#01`-`#30`) plus the Director (`#00`) = 31. There is no `#31`: never add a "Tablet 31" card (`node tool/remote-hands.mjs list` in `C:\dev\SongAlert` is the roster).
+- A window screenshot of the fork (fastctl `get_screenshot`) shows a device tab empty: grab real screen pixels.
+- A force-killed fork leaves its scrcpy running: kill scrcpy too before a relaunch, or the next open adopts the old window.
+- A device at one fixed address needs no finder script: give `droid-open.sh` `tcp:<host:port>` as the finder (Casita TV). `*.sh` stays LF (`.gitattributes`).
+- A TV entry carries `--no-audio --no-power-on`: the card never wakes the TV and never takes its sound. Casita TV is a care-home bedroom TV: look only, never click its picture, never share a screenshot of it.
+- scrcpy resizes its own window when its first picture arrives or the device turns: `_sync()` compares the real window rect every tick (`_moved`), never only the last rect it asked for (else a 501x282 picture in the corner).
+- A device tab whose scrcpy ends by itself reopens by itself twice (`_dropped`, message "<name> disconnected. Trying again (1 of 2)..."), then shows "Try again". Test it by killing that tab's scrcpy. Church tablets reopen faster: `church-tablet.sh` keeps its own ssh tunnel and reopens scrcpy on it (~2.7 s, Tablet 01, 12/03/2026; exit 0 = window closed = done, else reopen, 5 quick drops = give up), and the tab waits up to `device.timeout` (60 s) for that window while the launcher lives (`_procAlive`). It keeps the last good IP:port in `%TEMP%\rd-church-NN.addr` and tries it before the relay call. The Casita TV's encoder throws `IllegalStateException` on a fast reopen; scrcpy 4.1 usually recovers at `-m1280`.
+- **Why the Director moved its adb port (found 12/19/2026):** its "Default USB configuration" was MTP, so every unlock set USB to `mtp` and every lock set it back to none, and each USB change restarts adbd (new pid, new port, scrcpy drops). Fixed on the tablet with `svc usb setScreenUnlockedFunctions` (blank = off) + `svc usb setFunctions` (blank = charging). If drops on lock/unlock come back, check logcat for `UsbDeviceManager: Setting USB config to` first.
+- The Director moves its adb port on every unlock (41591 -> 33105, 12/03/2026) and never answers mDNS. After a drop `church-tablet.sh` asks fleet tablets over mDNS (`android/church-mdns.ps1`, ONE ssh call, ~1.5 s; never split it, each ssh + PowerShell start costs ~1.4 s). The Director falls back to the relay (~17 s, mostly a cold-start retry; `warm()` pre-wakes it, `%TEMP%\rd-church-00.nomdns` marks it). `church-mdns.ps1` stays ASCII, no BOM, LF (sed'ed into `-EncodedCommand`).
+- Tablet 01 port move heals in ~6.5-7 s drop-to-picture (12/03/2026). The rest is the tablet: adbd back + mDNS answer 2.6-4.8 s, scrcpy start to picture ~2.3 s. Rejected: the shared-5353 mDNS variant (heard nothing); a 4000-port/600 ms TCP sweep (misses open ports); a full-range sweep for the Director (~10-11 s, ~28k SYNs on church Wi-Fi); an ssh ControlMaster tunnel (Git Bash ssh cannot run commands over it, `-O forward/cancel` took 60-660 ms while video flowed, a hard-killed tab leaves it holding the port).
+- Port-move test, Tablet 01 only, never the Director: `adb -s 127.0.0.1:15501 shell 'nohup sh -c "sleep 1; settings put global adb_wifi_enabled 0; sleep 3; settings put global adb_wifi_enabled 1" >/dev/null 2>&1 &'`. Never run two `remote-hands.mjs` calls at once (relay 503).
+- Android cards show no online dot (no real status yet) and their menu says plain "Connect": no id, no name.
+- `flutter build ... | tail` exits 0 on a failed build: read the output for `Build process failed` and check the time of `build/windows/x64/runner/Release/data/app.so`.
+- Never leave the fork topmost while opening a device tab: the new scrcpy window lands behind it.
+- A screen-pixel shot of the fork shows whatever window covers it: confirm the shot shows the fork before clicking.
+- A scrcpy whose parent is PhoneHub is Filip's own: never kill it.
+
+## Seats (NUC) traps
+- RDP sessions are keyed per session id in `insert_session` (`src/flutter.rs`), never by peer id: keyed by peer id, a 2nd seat (Casier after Secretar) joined the 1st seat's session and never connected.
+- Do not `SetParent` mstsc.exe itself (rejected: connection bar, focus, fullscreen break). Seat tabs use `rdp-view/` (RDP ActiveX host).
+- Do not touch Filip's own mstsc windows.
+- Do not log off casier/secretar sessions you did not create; never log off NUC session id 1.
+- Do not call `Ocx.Disconnect()` in SeatHost (NUC side).
+- Do not remove the hidden-tunnel work in `320edf095`; the tab view rides that tunnel.
+- Do not name a WinForms method `Handle` (shadows `Control.Handle`).
+- Do not reuse `set_rdp_window_title` for rdp-view (it renames the child's windows).
+- rdp-view must be an owned popup (`WS_POPUP` + `GWLP_HWNDPARENT`), never a child window: Flutter's swap chain paints over child windows.
+- Both seats share NUC peer `190681964`: port-forward tabs (and their `pf_` Get tags) are keyed by seat (`tabKey` = `seat:<id>`), never by peer id, or the second seat is dropped as "port forward exists".
+- `rdp-closed` must close the tunnel tab by its seat key (`FFI.onRdpClosed`), never `closeConnection(peerId)`: else the tab stays and the next open is dropped as "exists". Always test open, close, open again: a fork restart hides this once.
+- `rustDeskWinManager` is main-isolate only: a seat double-clicked in a tab window forwards `kWindowConnect` to main, which runs `connect()` there.
+- Secretar's tab is a fixed **seat look** (`SeatLook` in `rdp-view/Program.cs`): 1920x1080 at 125% like her seat and laptop, shrunk to fit the tab, never resized to it. A smaller session pushes her icons off the grid and her icon sync carries the shuffle to her laptop. rdp-view is not built by release.sh: `dotnet build -c Release` in `rdp-view/`, then copy to `C:\Program Files\RustDesk` (elevated; rename the running exe to `.old-running` first), the staging copy and `flutter/build/.../Release`.
