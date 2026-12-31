@@ -45,9 +45,16 @@ if [ "$MODE" = --setup ]; then
 fi
 
 # Edits that are not committed, in what goes into a build (new files included).
-dirty() { git status --porcelain -- $RUST_PATHS flutter android ':!flutter/pubspec.lock' 2>/dev/null; }
+dirty() { git --no-optional-locks status --porcelain -- $RUST_PATHS flutter android ':!flutter/pubspec.lock' 2>/dev/null; }
 retry() { [ "$(get "$1_build")" = failed ] && [ "$(num "$1_tries")" -lt 2 ]; }
-build_owed() { { retry pc || retry phone || [ "$(get wait_clean)" = 1 ]; } && [ -z "$(dirty)" ]; }
+# A phone build that was killed leaves its own edits in the tree, which would look like someone's work. Older than 3 h:
+# no release runs that long (the tasks end after 3 h).
+undo_cut_off() {
+  local gradle=$P/flutter/android/app/build.gradle
+  grep -q 'applicationId "church' "$gradle" 2>/dev/null && [ -n "$(find "$gradle" -mmin +180)" ] || return 0
+  say "a phone build was cut off: taking its edits out"; bash "$P/android/build-phone.sh" --undo
+}
+build_owed() { undo_cut_off; { retry pc || retry phone || [ "$(get wait_clean)" = 1 ]; } && [ -z "$(dirty)" ]; }
 
 # Quick no-op for the 15-min task: nothing pending, nothing put off: no log, no lock.
 if [ "$MODE" = --install-pending ] && [ "$(get pc_pending)" != 1 ] && [ "$(get phone_pending)" != 1 ] &&
@@ -163,11 +170,7 @@ moved() { put "$1_tries" $(($(num "$1_tries") - 1)); put wait_clean 1; say "file
 
 release_once() {
   local rfp afp rust=0 app_pc=0 app_phone=0 edits
-  # A phone build that was killed leaves its own edits in the tree, which would look like someone's work.
-  local gradle=$P/flutter/android/app/build.gradle
-  if grep -q 'applicationId "church' "$gradle" 2>/dev/null && [ -n "$(find "$gradle" -mmin +60)" ]; then
-    say "a phone build was cut off: taking its edits out"; bash "$P/android/build-phone.sh" --undo
-  fi
+  undo_cut_off
   rfp=$(fp_rust); afp=$(fp_app); edits=$(dirty)
   if [ -n "$edits" ] && [ "$MODE" != --with-edits ]; then
     if [ "$(get rust)$(get app_pc)$(get app_phone)" = "$(fp_rust clean)$(fp_app clean)$(fp_app clean)" ]; then

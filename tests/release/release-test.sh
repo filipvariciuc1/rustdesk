@@ -66,7 +66,7 @@ echo "started a release" >> "$S/calls"
 EOF
   cat > "$S/repo/android/build-phone.sh" <<'EOF'
 #!/bin/bash
-echo "phone build $*" >> "$S/calls"; [ "$1" = --undo ] && exit 0
+echo "phone build $*" >> "$S/calls"; [ "$1" = --undo ] && exec git -C "$S/repo" checkout -q flutter/android/app/build.gradle
 A=$S/repo/flutter/build/app/outputs/flutter-apk; mkdir -p "$A"
 [ -f "$S/phone_fails" ] && { echo half > "$A/app-arm64-v8a-release.apk"; echo 'FLUTTER EXIT 1'; exit; }
 { echo $((2000 + $2)); cat "$S/repo/flutter/lib/main.dart"; } > "$A/app-arm64-v8a-release.apk"; echo 'FLUTTER EXIT 0'
@@ -154,8 +154,13 @@ commit flutter/lib/main.dart dart3; run; sleep 2; check '(the run was cut off)' 
 run --install-pending; check 'a build that was cut off is done again' 'on_pc "dart3 rust1"'
 
 sandbox leftover  # N2
-printf 'applicationId "church.x"\n' > "$S/repo/flutter/android/app/build.gradle"; touch -d '2 hours ago' "$S/repo/flutter/android/app/build.gradle"
+printf 'applicationId "church.x"\n' > "$S/repo/flutter/android/app/build.gradle"; touch -d '4 hours ago' "$S/repo/flutter/android/app/build.gradle"
 commit flutter/lib/main.dart dart2; run; check 'edits that a killed phone build left are taken out' '[ "$(calls "phone build --undo")" = 1 ]'
+
+leftover() { printf 'applicationId "church.x"\n' > "$S/repo/flutter/android/app/build.gradle"; touch -d "$1" "$S/repo/flutter/android/app/build.gradle"; }
+touch "$S/phone_fails"; commit flutter/lib/main.dart dart3; run; rm "$S/phone_fails"  # as when the PC restarts in a phone build
+leftover '1 hour ago'; run --install-pending; check 'a phone build that may still run is left alone' '[ "$(st phone_build)" = failed ] && ! on_phone dart3'
+leftover '4 hours ago'; run --install-pending; check 'a phone build that was killed is done again by the 15-min task' 'on_phone dart3'
 
 sandbox hooks  # R6
 run --setup; G="git -C $S/repo"
