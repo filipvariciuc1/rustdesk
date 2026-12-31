@@ -210,10 +210,40 @@ class ChurchSync {
     }
     final wrote = await _apply(doc, s);
     _state['doc'] = doc;
-    _state['last'] = wrote ? (await _snapshot() ?? s) : s;
+    _state['last'] = wrote ? syncedState(await _snapshot() ?? s, s, doc) : s;
     _saveState();
     _setPhoneDevices();
     return doc;
+  }
+
+  /// What both sides know after a round that wrote something: [shown] now,
+  /// without what a person changed here since the round began ([before]).
+  /// That change is not in [doc], so it must still count as new next round:
+  /// saved as already known, the old value would be put back over it.
+  static Map<String, dynamic> syncedState(Map<String, dynamic> shown,
+      Map<String, dynamic> before, Map<String, dynamic> doc) {
+    final r = Map<String, dynamic>.from(shown);
+    final now = shown['peers'] as Map, was = before['peers'] as Map;
+    final written = (doc['peers'] as Map?) ?? const {};
+    final peers = <String, dynamic>{};
+    for (final id in {...was.keys, ...now.keys}) {
+      final w = written[id];
+      final gone = w is Map && w['x'] == 1;
+      final asWritten = now[id] == null
+          ? gone
+          : w is Map && !gone && '${w['a'] ?? ''}' == '${now[id]['a']}';
+      final v = asWritten ? now[id] : was[id];
+      if (v != null) peers['$id'] = v;
+    }
+    r['peers'] = peers;
+    // The recent order moves with every write, and the rest is not set by hand.
+    for (final g in const ['fav', 'tabs', 'sort']) {
+      final w = doc[g];
+      if (jsonEncode(shown[g]) == jsonEncode(before[g])) continue;
+      if (w is Map && jsonEncode(w['v']) == jsonEncode(shown[g])) continue;
+      r[g] = before[g];
+    }
+    return r;
   }
 
   static Map<String, dynamic> _asMap(dynamic m) =>
