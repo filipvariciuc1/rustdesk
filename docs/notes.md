@@ -104,6 +104,8 @@
 - A screen-pixel shot of the fork shows whatever window covers it: confirm the shot shows the fork before clicking.
 - A scrcpy whose parent is PhoneHub is Filip's own: never kill it.
 
+- `church-tablet.sh` keeps the tablet's serial with its address (`rd-church-NN.addr`: IP, port, serial) and compares it after every connect: the router can give an address to another tablet. Test: `tests/android/church-tablet-test.sh` (12/31/2026).
+
 ## Seats (NUC) traps
 - RDP sessions are keyed per session id in `insert_session` (`src/flutter.rs`), never by peer id: keyed by peer id, a 2nd seat (Casier after Secretar) joined the 1st seat's session and never connected.
 - Do not `SetParent` mstsc.exe itself (rejected: connection bar, focus, fullscreen break). Seat tabs use `rdp-view/` (RDP ActiveX host).
@@ -115,6 +117,8 @@
 - Do not reuse `set_rdp_window_title` for rdp-view (it renames the child's windows).
 - rdp-view must be an owned popup (`WS_POPUP` + `GWLP_HWNDPARENT`), never a child window: Flutter's swap chain paints over child windows.
 - Both seats share NUC peer `190681964`: port-forward tabs (and their `pf_` Get tags) are keyed by seat (`tabKey` = `seat:<id>`), never by peer id, or the second seat is dropped as "port forward exists".
+- A seat's login goes through the NUC card's own `rdp_username` and `rdp_password`, which the tunnel reads seconds later. `SeatLogins` (`church_power.dart`) opens seats one at a time, waits for the tab's "started" (`kWindowSeatStarted`), then gives the NUC card its own login back (12/31/2026).
+- A connected seat tab closes by itself only on reasons 1, 2, 11 and 12 (signed out or closed on the PC; seen in `rdp-view.log`). Any other end shows why (`SeatRdpSession.endedText`).
 - `rdp-closed` must close the tunnel tab by its seat key (`FFI.onRdpClosed`), never `closeConnection(peerId)`: else the tab stays and the next open is dropped as "exists". Always test open, close, open again: a fork restart hides this once.
 - `rustDeskWinManager` is main-isolate only: a seat double-clicked in a tab window forwards `kWindowConnect` to main, which runs `connect()` there.
 - Secretar's tab is a fixed **seat look** (`SeatLook` in `rdp-view/Program.cs`): 1920x1080 at 125% like her seat and laptop, shrunk to fit the tab, never resized to it. A smaller session pushes her icons off the grid and her icon sync carries the shuffle to her laptop. rdp-view is not built by release.sh: `dotnet build -c Release` in `rdp-view/`, then copy to `C:\Program Files\RustDesk` (elevated; rename the running exe to `.old-running` first), the staging copy and `flutter/build/.../Release`.

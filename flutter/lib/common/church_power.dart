@@ -114,6 +114,8 @@ class SeatLogins {
           onTimeout: () {});
     } finally {
       _started.remove(s.id);
+      // Read once by the tunnel; one that never started must not leave it.
+      if (ctl != null) await set(s.peer, 'rdp_view_ctl', '');
       await set(s.peer, _user, user);
       await set(s.peer, _pass, pass);
     }
