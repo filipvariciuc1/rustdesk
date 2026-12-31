@@ -2660,9 +2660,7 @@ connect(BuildContext context, String id,
   final seat = ChurchPower.seatFor(id);
   // Both seats tunnel to the same NUC peer, so their tunnel tabs are keyed
   // by seat, never by peer id (else the second seat is dropped as a dup).
-  String? tabKey;
   if (seat != null) {
-    tabKey = 'seat:${seat.id}';
     if (!isWindows) {
       showToast('${seat.name} opens with Remote Desktop, on Windows only.');
       return;
@@ -2682,17 +2680,27 @@ connect(BuildContext context, String id,
       });
       return;
     }
-    id = await ChurchPower.prepareSeat(seat);
-    if (isDesktop) {
-      // Show it inside a RustDesk tab (rdp-view), not in a mstsc window.
-      final ctl = await ChurchPower.openSeatTab(seat);
-      if (ctl == 'open') return;
-      if (ctl != null) {
-        await bind.mainSetPeerOption(id: id, key: 'rdp_view_ctl', value: ctl);
-      }
-    }
-    isFileTransfer = isViewCamera = isTerminal = isTcpTunneling = false;
-    isRDP = true;
+    // Show it inside a RustDesk tab (rdp-view), not in a mstsc window.
+    final ctl = await ChurchPower.openSeatTab(seat);
+    if (ctl == 'open') return;
+    // Not awaited: a second seat waits here until the first one has started.
+    ChurchPower.seatLogins.open(seat, ctl, () async {
+      final peer = await bind.mainHandleRelayId(id: seat.peer);
+      await connectMainDesktop(peer,
+          isFileTransfer: false,
+          isViewCamera: false,
+          isTerminal: false,
+          isTcpTunneling: false,
+          isRDP: true,
+          loginMethod: loginMethod,
+          password: password,
+          isSharedPassword: isSharedPassword,
+          forceRelay: peer != seat.peer || forceRelay,
+          tabKey: 'seat:${seat.id}');
+    }).catchError((e) {
+      debugPrint('[seat ${seat.name}] tunnel failed: $e');
+    });
+    return;
   }
   final oldId = id;
   id = await bind.mainHandleRelayId(id: id);
@@ -2713,7 +2721,6 @@ connect(BuildContext context, String id,
         password: password,
         isSharedPassword: isSharedPassword,
         forceRelay: forceRelay,
-        tabKey: tabKey,
       );
     } else {
       await rustDeskWinManager.call(WindowType.Main, kWindowConnect, {

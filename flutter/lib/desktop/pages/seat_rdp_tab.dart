@@ -35,10 +35,17 @@ class SeatRdpSession {
   final int windowId;
   final bool Function() selected;
   final void Function() ended;
+
+  /// Called once when the wait for rdp-view is over: it runs, or failed, or
+  /// the tab was closed. Only then may the next seat sign in (SeatLogins).
+  final void Function() started;
   final viewKey = GlobalKey();
 
   /// waiting (for rdp-view), connecting, connected, failed.
   final phase = 'waiting'.obs;
+
+  /// What the page says when the phase is 'failed'.
+  String problem = '';
   ServerSocket? _server;
   Socket? _sock;
   Timer? _tick, _giveUp;
@@ -48,7 +55,7 @@ class SeatRdpSession {
   int _hwnd = 0;
 
   SeatRdpSession._(
-      this.key, this.name, this.windowId, this.selected, this.ended);
+      this.key, this.name, this.windowId, this.selected, this.ended, this.started);
 
   bool get live => phase.value != 'failed';
 
@@ -57,10 +64,12 @@ class SeatRdpSession {
   static Future<String> open(String key, String name,
       {required int windowId,
       required bool Function() selected,
-      required void Function() ended}) async {
+      required void Function() ended,
+      required void Function() started}) async {
     final old = all[key];
     if (old != null && old.live) return 'open';
-    final s = old ?? SeatRdpSession._(key, name, windowId, selected, ended);
+    final s = old ??
+        SeatRdpSession._(key, name, windowId, selected, ended, started);
     all[key] = s;
     return await s._start();
   }
@@ -89,7 +98,7 @@ class SeatRdpSession {
     _sock = sock;
     _giveUp?.cancel();
     sock.setOption(SocketOption.tcpNoDelay, true);
-    phase.value = 'connecting';
+    _leave('connecting');
     sock
         .cast<List<int>>()
         .transform(utf8.decoder)
@@ -112,25 +121,49 @@ class SeatRdpSession {
       _wasConnected = true;
       phase.value = 'connected';
     } else if (line.startsWith('state disconnected')) {
-      _onHelperGone();
+      _onHelperGone(line);
     }
   }
 
-  void _onHelperGone() {
+  /// What to say when a connected seat ends, from rdp-view's "state
+  /// disconnected reason=N" (ExtendedDisconnectReasonCode). Null = on purpose,
+  /// signed out or closed on the PC: the tab just closes.
+  static String? endedText(String line, String name) {
+    final m = RegExp(r'reason=(\d+)').firstMatch(line);
+    final reason = int.tryParse(m?.group(1) ?? '');
+    if (const {1, 2, 11, 12}.contains(reason)) return null;
+    if (reason == 5) {
+      return '$name was opened somewhere else. Close this tab and try again.';
+    }
+    return 'The connection to $name was lost. Close this tab and try again.';
+  }
+
+  void _onHelperGone([String line = '']) {
     if (_sock == null) return;
-    if (_wasConnected) {
-      // The session ended (signed out, or closed on the PC): close the tab.
+    if (!_wasConnected) {
+      _fail('rdp-view ended before connecting');
+      return;
+    }
+    final text = endedText(line, name);
+    if (text != null) {
+      _fail(line.isEmpty ? 'rdp-view is gone' : line, text);
+    } else {
       _stop();
       ended();
-    } else {
-      _fail('rdp-view ended before connecting');
     }
   }
 
-  void _fail(String why) {
+  void _fail(String why, [String? text]) {
     debugPrint('[seat $name] failed: $why');
     _stop();
-    phase.value = 'failed';
+    problem = text ?? 'Could not open $name. Close this tab and try again.';
+    _leave('failed');
+  }
+
+  void _leave(String next) {
+    final waited = phase.value == 'waiting';
+    phase.value = next;
+    if (waited) started();
   }
 
   /// Tells rdp-view where the page is and whether it can be seen.
@@ -209,6 +242,7 @@ class SeatRdpSession {
   void close() {
     _stop();
     all.remove(key);
+    if (phase.value == 'waiting') _leave('closed');
   }
 }
 
@@ -234,9 +268,7 @@ class SeatRdpView extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: failed
                 ? [
-                    Text(
-                        'Could not open ${session.name}. Close this tab and try again.',
-                        style: style),
+                    Text(session.problem, style: style),
                   ]
                 : [
                     const SizedBox(

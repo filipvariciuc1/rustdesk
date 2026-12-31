@@ -18,6 +18,10 @@ const kWindowForwardEvent = 'church_forward_event';
 // rdp-view control port ('open' if that tab is already live).
 const kWindowOpenSeatTab = 'church_open_seat_tab';
 
+// Tab window -> main: that seat's viewer runs, or failed, or its tab was
+// closed ({'id': seat id}). The next seat may sign in now.
+const kWindowSeatStarted = 'church_seat_started';
+
 // Main -> tab window: open an Android device's screen as a tab ({'id': ..}),
 // returns 'ok'.
 const kWindowOpenAndroidTab = 'church_open_android_tab';

@@ -833,6 +833,8 @@ class _DesktopHomePageState extends State<DesktopHomePage>
               ChurchAndroid.deviceFor(call.arguments['id']) != null)) {
         // A seat card from a tab window: connect() opens it as a tab.
         await connect(context, call.arguments['id'], isRDP: true);
+      } else if (call.method == kWindowSeatStarted) {
+        ChurchPower.seatLogins.started(call.arguments['id']);
       } else if (call.method == kWindowConnect) {
         await connectMainDesktop(
           call.arguments['id'],

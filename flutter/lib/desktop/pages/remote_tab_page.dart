@@ -527,7 +527,9 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
     final port = await SeatRdpSession.open(key, name,
         windowId: windowId(),
         selected: () => tabController.state.value.selectedTabInfo.key == key,
-        ended: () => tabController.closeBy(key));
+        ended: () => tabController.closeBy(key),
+        started: () => rustDeskWinManager.call(WindowType.Main,
+            kWindowSeatStarted, {'id': key.substring(kSeatTabPrefix.length)}));
     if (!tabController.jumpToByKey(key)) {
       tabController.add(TabInfo(
         key: key,

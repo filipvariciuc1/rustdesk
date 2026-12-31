@@ -7,12 +7,13 @@
 //        "key": "long random key the Worker checks (X-Church-Key header)",
 //        "accessClientId": "...", "accessClientSecret": "...",  (optional
 //            Cloudflare Access service token, CF-Access-Client-Id / -Secret)
-//        "peers": { "<rustdesk id>": "<plug id>" },
+//        "peers": { "<rustdesk id>": "" },  (the PCs with a power plug; a
+//            plug id written here is not used, the Worker knows the plug)
 //        "testCommand": "optional: Power off sends this instead of shutdown" }
 //   2. Any platform: RustDesk local option "church-power", written by
 //      "Import church PCs" (a CMS key traded once for a device token):
 //      { "url": "...", "token": "...", "peers": { "<rustdesk id>": "" } }
-//      An empty plug id means "ask by RustDesk id"; the Worker knows the plug.
+//      Where 1 exists, only the "peers" of 2 count, on top of its own.
 //
 // Power on:  asks the Worker to switch the plug on (the Worker power-cycles it
 //            if the plug is already on and the PC is off).
@@ -51,6 +52,72 @@ class _Cancelled implements Exception {}
 class ChurchSeat {
   final String id, peer, name, user;
   const ChurchSeat(this.id, this.peer, this.name, this.user);
+}
+
+/// Hands a seat's RDP login to the tunnel. The only way in is the real PC's
+/// own settings, which the tunnel reads a few seconds after it starts. So the
+/// seats open one at a time (else Casier's tab signs in as Secretar), and the
+/// real PC gets its own login back afterwards.
+class SeatLogins {
+  final Future<String> Function(String id, String key) get;
+  final Future<void> Function(String id, String key, String value) set;
+  SeatLogins(this.get, this.set);
+
+  static const _user = 'rdp_username', _pass = 'rdp_password';
+  final _started = <String, Completer<void>>{};
+  final _gone = <String>{};
+  Future<void> _last = Future.value();
+
+  /// The seat's viewer runs, or gave up, or its tab was closed: from here on
+  /// nothing reads the login any more.
+  void started(String seatId) {
+    final read = _started.remove(seatId);
+    if (read == null) {
+      _gone.add(seatId); // its tab was closed while it waited for its turn
+    } else {
+      read.complete();
+    }
+  }
+
+  /// Starts [tunnel] with the seat's login. [ctl] is the seat tab's port for
+  /// rdp-view; without a tab (null) mstsc opens and nobody calls [started].
+  Future<void> open(ChurchSeat s, String? ctl, Future<void> Function() tunnel) {
+    _gone.remove(s.id);
+    final job = _last.then((_) async {
+      if (!_gone.remove(s.id)) await _open(s, ctl, tunnel);
+    });
+    _last = job.then((_) {}, onError: (_) {});
+    return job;
+  }
+
+  Future<String> _seatUser(ChurchSeat s) async {
+    final user = await get(s.id, _user);
+    return user.isEmpty ? s.user : user;
+  }
+
+  Future<void> _open(
+      ChurchSeat s, String? ctl, Future<void> Function() tunnel) async {
+    var user = await get(s.peer, _user), pass = await get(s.peer, _pass);
+    for (final seat in ChurchPower.seats.where((x) => x.peer == s.peer)) {
+      // A seat's login on the PC itself was left by a run that was closed
+      // half way (or by an older version): not the PC's own.
+      if (user == await _seatUser(seat)) user = pass = '';
+    }
+    await set(s.peer, _user, await _seatUser(s));
+    await set(s.peer, _pass, await get(s.id, _pass));
+    if (ctl != null) await set(s.peer, 'rdp_view_ctl', ctl);
+    final read = _started[s.id] = Completer<void>();
+    try {
+      await tunnel();
+      // The tab itself gives up after 60 s.
+      await read.future.timeout(Duration(seconds: ctl == null ? 20 : 65),
+          onTimeout: () {});
+    } finally {
+      _started.remove(s.id);
+      await set(s.peer, _user, user);
+      await set(s.peer, _pass, pass);
+    }
+  }
 }
 
 class ChurchPower {
@@ -128,16 +195,10 @@ class ChurchPower {
     bind.mainLoadRecentPeers();
   }
 
-  /// Hands the seat's RDP user (and password, if saved on the seat card) to
-  /// the real PC's settings, which the RDP launcher reads. Returns the real id.
-  static Future<String> prepareSeat(ChurchSeat s) async {
-    var user = await bind.mainGetPeerOption(id: s.id, key: 'rdp_username');
-    if (user.isEmpty) user = s.user;
-    final pass = await bind.mainGetPeerOption(id: s.id, key: 'rdp_password');
-    await bind.mainSetPeerOption(id: s.peer, key: 'rdp_username', value: user);
-    await bind.mainSetPeerOption(id: s.peer, key: 'rdp_password', value: pass);
-    return s.peer;
-  }
+  static final seatLogins = SeatLogins(
+      (id, key) => bind.mainGetPeerOption(id: id, key: key),
+      (id, key, value) =>
+          bind.mainSetPeerOption(id: id, key: key, value: value));
 
   /// Main isolate: opens the seat's tab in the remote window (creating the
   /// window if needed) and returns the control port rdp-view should call, or
@@ -184,7 +245,9 @@ class ChurchPower {
 
   static ChurchPowerConfig? _load() {
     try {
-      final j = _readFile() ?? _readOption();
+      final file = _readFile();
+      final option = _readOption();
+      final j = file ?? option;
       if (j == null) return null;
       final url = (j['url'] ?? '').toString().replaceAll(RegExp(r'/+$'), '');
       final headers = <String, String>{'Content-Type': 'application/json'};
@@ -198,9 +261,12 @@ class ChurchPower {
       header('CF-Access-Client-Id', j['accessClientId']);
       header('CF-Access-Client-Secret', j['accessClientSecret']);
       final peers = <String, String>{};
-      (j['peers'] as Map? ?? {}).forEach((k, v) {
-        peers[_clean(k.toString())] = (v ?? '').toString();
-      });
+      // "Import church PCs" writes the option only: its PCs count here too.
+      for (final from in [option, file]) {
+        (from?['peers'] as Map? ?? {}).forEach((k, v) {
+          peers[_clean(k.toString())] = (v ?? '').toString();
+        });
+      }
       final test = j['testCommand']?.toString();
       if (url.isEmpty || headers.length < 2) return null;
       return ChurchPowerConfig(
@@ -211,14 +277,13 @@ class ChurchPower {
     }
   }
 
-  /// The plug id for this peer ('' = the server knows it), or null when this
-  /// peer has no plug.
+  /// Not null when this peer has a power plug (the text itself is not used).
   static String? plugFor(String peerId) => _load()?.peers[_clean(peerId)];
 
-  static Map<String, dynamic> _onBody(String peerId, String plug) =>
-      plug.isEmpty
-          ? {'peer': _clean(peerId), 'on': true}
-          : {'plug': plug, 'on': true};
+  /// Always names the PC, never the plug id of this device's own file: that id
+  /// can be old (a plug that was moved to other gear), the Worker's is not.
+  static Map<String, dynamic> onBody(String peerId) =>
+      {'peer': _clean(peerId), 'on': true};
 
   // ---------- Worker calls ----------
 
@@ -321,7 +386,7 @@ class ChurchPower {
     var cancelled = false;
     final (tag, step) = _progress('Power on $name', () => cancelled = true);
     step.value = 'Turning the plug on...';
-    final r = await _post(c, '/api/switch', _onBody(peerId, plug));
+    final r = await _post(c, '/api/switch', onBody(peerId));
     gFFI.dialogManager.dismissByTag(tag);
     if (cancelled) return;
     if (r['error'] != null) {
@@ -357,10 +422,26 @@ class ChurchPower {
     return r == true;
   }
 
+  /// Ask "Power on?" instead of connecting? Not when the plug says that the PC
+  /// runs: the online dot is then only late (just started, or its server is
+  /// not answering), and the same card already shows "On".
+  static bool asksPowerOn(
+          {required bool online,
+          required bool booting,
+          required bool hasPlug,
+          ChurchReading? reading}) =>
+      !online && !booting && hasPlug && reading?.worker != 'running';
+
   /// Main window: double-click on an offline card. Returns false when this
   /// card has no plug, so the caller connects as usual.
   static bool onDoubleClick(String peerId, bool online, String name) {
-    if (online || _isBooting(peerId) || plugFor(peerId) == null) return false;
+    if (!asksPowerOn(
+        online: online,
+        booting: _isBooting(peerId),
+        hasPlug: plugFor(peerId) != null,
+        reading: ChurchWatts.readings.value[_clean(peerId)])) {
+      return false;
+    }
     () async {
       if (await askPowerOn(name)) await powerOn(peerId, name);
     }();
@@ -390,7 +471,7 @@ class ChurchPower {
         return;
       }
       final tag = dm.showLoading('Turning the plug on...', showCancel: false);
-      final r = await _post(c, '/api/switch', _onBody(peerId, plug));
+      final r = await _post(c, '/api/switch', onBody(peerId));
       dm.dismissByTag(tag);
       if (r['error'] == null) _markBooting(peerId);
       box('Power on',
@@ -520,7 +601,11 @@ class ChurchPower {
     for (final pc in pcs) {
       final id = _clean((pc['id'] ?? '').toString());
       if (id.isEmpty) continue;
-      if (pc['power'] == true) peers[id] = '';
+      if (pc['power'] == true) {
+        peers[id] = '';
+      } else {
+        peers.remove(id); // its plug was taken away since the last import
+      }
       // Without a platform the peer lists hide (and delete) the entry.
       await bind.mainSetPeerOption(
           id: id, key: 'church_platform', value: 'Windows');
