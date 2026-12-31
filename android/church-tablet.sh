@@ -12,6 +12,9 @@
 # 12/03/2026: 41591 -> 33105), it looks the port up again and opens a new tunnel itself,
 # so the tab never starts the whole chain again.
 # The last good IP:port is kept, so the next open skips the relay call when it still answers.
+# The tablet's serial number is kept with it: the router can give that address to another tablet,
+# and then the card must not open the wrong one. The relay knows the tablet by its number, so
+# the serial it reports is the right one.
 # After a drop ONE ssh call (church-mdns.ps1) knocks on the old port and, if adb left it,
 # asks the tablet itself over mDNS for the new one, waiting up to 7 s for adbd to come back.
 # Only when that fails does it make the relay call (~17 s). The Director never answers mDNS
@@ -32,6 +35,8 @@ CACHE="$(cygpath -u "${TEMP:-/tmp}" 2>/dev/null || echo /tmp)/rd-church-$NN.addr
 NOMDNS="${CACHE%.addr}.nomdns"   # this tablet never answers mDNS (the Director)
 MISS="${CACHE%.addr}.mdnsmiss"   # IP that heard no mDNS reply at all, until the relay confirms it
 SSHPID=""
+SNO=""     # serial number of this card's tablet
+WRONG=""   # set when another tablet answered at its address
 # HOP: the church PC every ssh below goes through, the first of these that answers (Filip
 # 12/17/2026: Projection was off, NUC and Transmisie on, the tab hung). All three sit on the
 # church Wi-Fi LAN and run PowerShell. Transmisie (church-stream) is left out on purpose: it
@@ -78,14 +83,15 @@ find_port() {
 
 # lookup: sets IP and PORT (cached address, then mDNS, else one tiny relay call), or exits.
 lookup() {
-  IP=""; PORT=""
+  IP=""; PORT=""; WRONG=""
   if [ -s "$CACHE" ]; then
-    read -r CIP CPORT < "$CACHE"
-    if [ -n "${CIP:-}" ] && [ -n "${CPORT:-}" ]; then
+    read -r CIP CPORT CSNO < "$CACHE"
+    # A file without a serial is from before 12/31/2026: ask the relay once.
+    if [ -n "${CIP:-}" ] && [ -n "${CPORT:-}" ] && [ -n "${CSNO:-}" ]; then
       echo "[$NN] trying the last address $CIP:$CPORT, then mDNS (no relay call)..."
       [ -f "$NOMDNS" ] && warm
       P=$(find_port "$CIP" "$CPORT" 3000)
-      [ -n "$P" ] && { IP=$CIP; PORT=$P; echo "[$NN] adb answers on $PORT at $(ts)"; return 0; }
+      [ -n "$P" ] && { IP=$CIP; PORT=$P; SNO=$CSNO; echo "[$NN] adb answers on $PORT at $(ts)"; return 0; }
     fi
   fi
 
@@ -93,7 +99,7 @@ lookup() {
   local TMPF OUT CANDS   # not TMP: that is the Windows temp env var, and adb (started by node) would inherit it and fail to start
   TMPF=$(mktemp)
   printf '%s\n' \
-    'shell settings get global adb_wifi_enabled | grep -q 1 || { settings put global adb_wifi_enabled 1; sleep 3; }; ip -4 addr show wlan0 | grep inet; dumpsys wifi | grep -m1 -oE "IP: /[0-9.]+"; echo "TLSPORT=$(getprop service.adb.tls.port)"; ss -ltn | grep LISTEN; true' > "$TMPF"
+    'shell settings get global adb_wifi_enabled | grep -q 1 || { settings put global adb_wifi_enabled 1; sleep 3; }; ip -4 addr show wlan0 | grep inet; dumpsys wifi | grep -m1 -oE "IP: /[0-9.]+"; echo "TLSPORT=$(getprop service.adb.tls.port)"; echo "SNO=$(getprop ro.serialno)"; ss -ltn | grep LISTEN; true' > "$TMPF"
   OUT=""
   for try in 1 2; do  # the first relay connect after idle often fails (cold start)
     node tool/remote-hands.mjs set "$NN" --hours 1 >/dev/null 2>&1 || { sleep 2; continue; }
@@ -105,6 +111,7 @@ lookup() {
   rm -f "$TMPF"
 
   IP=$(echo "$OUT" | grep -oE '(inet |IP: /)[0-9.]+' | grep -oE '[0-9.]+$' | head -1)
+  SNO=$(echo "$OUT" | tr -d '\r' | grep -oE '^SNO=[A-Za-z0-9._-]+' | cut -d= -f2 | head -1)
   echo "$OUT" | grep -E 'TLSPORT|LISTEN' | tr -s ' ' | sed "s/^/[$NN]   /"
   # Candidates: adbd's own port first, then every high wildcard port. Even the property can
   # name a dead listener (Director 12/03/2026: property 41213 silent, 33761 answered), so
@@ -137,7 +144,6 @@ lookup() {
 tunnel() {
   [ -n "$SSHPID" ] && { kill "$SSHPID" 2>/dev/null; wait "$SSHPID" 2>/dev/null; }  # frees LOCAL
   adb disconnect "$SERIAL" >/dev/null 2>&1
-  echo "$IP $PORT" > "$CACHE"
   echo "[$NN] tablet at $IP:$PORT -> local $SERIAL via $HOP"
   # A tab that was killed hard can leave its ssh holding LOCAL (12/17/2026: "port 15500 busy").
   # Free it, but only when the holder is an ssh.exe: nothing else of Filip's gets touched.
@@ -161,18 +167,27 @@ tunnel() {
 cleanup() { adb disconnect "$SERIAL" >/dev/null 2>&1; [ -n "$SSHPID" ] && kill "$SSHPID" 2>/dev/null; }
 trap cleanup EXIT INT TERM
 
-# attach [TRIES]: adb on the tunnel; true when the tablet really answers a shell command.
+# right_tablet: does this card's own tablet answer on the tunnel? Keeps its address when it does.
+right_tablet() {
+  local got
+  got=$(timeout 5 adb -s "$SERIAL" shell getprop ro.serialno 2>/dev/null | tr -d '\r\n')
+  [ -n "$got" ] || return 1
+  if [ -n "$SNO" ] && [ "$got" != "$SNO" ]; then
+    WRONG=1; rm -f "$CACHE"; adb disconnect "$SERIAL" >/dev/null 2>&1
+    echo "[$NN] another tablet has the address $IP now"
+    return 1
+  fi
+  SNO=$got; echo "$IP $PORT $SNO" > "$CACHE"
+}
+
+# attach [TRIES]: adb on the tunnel; true when the right tablet answers a shell command.
 attach() {
   local n=${1:-10} i
   for ((i = 0; i < n; i++)); do
     kill -0 "$SSHPID" 2>/dev/null || { echo "ssh tunnel died (port $LOCAL busy, or $HOP went off)"; return 1; }
-    # A fresh "connected to" means the TLS handshake with adbd went through: good enough
-    # (scrcpy fails at once if not, and the loop retries). "already connected" may be a
-    # stale transport over a dead tunnel, so that one gets a real shell command.
-    case "$(timeout 5 adb connect "$SERIAL" 2>&1)" in
-      "connected to"*) return 0 ;;
-    esac
-    [ "$(timeout 5 adb -s "$SERIAL" shell echo ok 2>/dev/null | tr -d '\r')" = ok ] && return 0
+    timeout 5 adb connect "$SERIAL" >/dev/null 2>&1
+    right_tablet && return 0
+    [ -n "$WRONG" ] && return 1
     adb disconnect "$SERIAL" >/dev/null 2>&1
     sleep 0.5
   done
@@ -184,8 +199,13 @@ HOP=$(pick_hop) || { echo "No church PC answers (Projection, NUC and Translation
 echo "[$NN] going through $HOP at $(ts)"
 lookup
 tunnel
-attach || exit 1
-echo "[$NN] model $(adb -s "$SERIAL" shell getprop ro.product.model | tr -d '\r'). Opening scrcpy."
+if ! attach; then
+  [ -n "$WRONG" ] || exit 1
+  lookup   # by the relay this time: right_tablet threw the old address away
+  tunnel
+  attach || exit 1
+fi
+echo "[$NN] its own tablet answers. Opening scrcpy."
 
 # scrcpy ships its own, different adb; that one would restart the shared adb server
 # and drop the relay forwards. Hand it the adb on PATH instead (as droid-open.sh does).
@@ -231,8 +251,7 @@ while :; do
       echo "[$NN] adb moved $PORT -> $NEWPORT (mDNS) at $(ts)"
       PORT=$NEWPORT
     fi
-    tunnel
-    attach 5 && continue
+    [ -n "$WRONG" ] || { tunnel; attach 5 && continue; }
   fi
   echo "[$NN] looking up its new port with the relay at $(ts)"
   rm -f "$CACHE"
