@@ -1,11 +1,15 @@
 #!/bin/bash
 # release.sh: build what changed in rustdesk-power and install it on Filip's PC and phone.
-#   ./release.sh                   build what changed (Rust dll, PC app, phone APK), then install
-#   ./release.sh --install-pending only install builds that are waiting (the 15-min task runs this)
-#   ./release.sh --setup           (re)create the post-commit hook and the two scheduled tasks
-# Every commit on power-buttons runs it by itself (post-commit hook -> task RustDeskPowerReleaseNow).
+#   ./release.sh                   build the last commit (only what changed: Rust dll, PC app, phone APK), then install
+#   ./release.sh --with-edits      the same, with the edits that are not committed yet: to try them on his devices
+#   ./release.sh --install-pending what the 15-min task runs: install builds that wait, finish what was put off
+#   ./release.sh --setup           (re)create the git hooks and the two scheduled tasks
+# Every commit, merge or pull on power-buttons runs it by itself (git hook -> task RustDeskPowerReleaseNow).
 # Never installs over a live remote session on the PC, or over the phone app while it is on screen:
 # it marks the install pending and the 15-min task RustDeskPowerRelease retries it.
+# Never ships unfinished edits of another session: while files are edited and not committed, it waits.
+# A build that fails, or is cut off, is tried once more by the 15-min task and never installed.
+# Tests: tests/release/release-test.sh (nothing real is built or installed).
 # Log: C:/Users/Filip/.claude/logs-safe-to-delete/rustdesk-power/release/<UTC time>.log (latest.txt names it)
 set -u
 P=C:/dev/rustdesk-power; G=$P/.git; cd $P || exit 1
@@ -14,39 +18,70 @@ ADB=C:/Users/Filip/AppData/Local/Microsoft/WinGet/Packages/Google.PlatformTools_
 LOGDIR=C:/Users/Filip/.claude/logs-safe-to-delete/rustdesk-power/release
 STATE=$G/release-state; LOCK=$G/release.lock; RERUN=$G/release.rerun
 REL=$P/flutter/build/windows/x64/runner/Release
+DLL=$P/target/release/librustdesk.dll
 APK=$P/flutter/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
 PKG=church.maranatharo.rustdesk
 HELPER='C:\dev\rustdesk-power\release-helper.ps1'
 RUST_PATHS="src libs Cargo.toml Cargo.lock build.rs"
 
+# The state file. For pc and phone: *_pending=1 a good build waits to be installed, *_build=ok|failed the last build
+# (failed = also cut off half way), *_tries builds of this commit so far. pc_sig, rust_sig = the files that were built.
 get() { grep -m1 "^$1=" "$STATE" 2>/dev/null | cut -d= -f2-; }
+num() { local n; n=$(get "$1"); echo "${n:-0}"; }
 put() { touch "$STATE"; grep -v "^$1=" "$STATE" > "$STATE.tmp"; echo "$1=$2" >> "$STATE.tmp"; mv "$STATE.tmp" "$STATE"; }
 say() { echo "[$(date +%T)] $*"; }
 ps1() { powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$HELPER" "$@" | tr -d '\r'; }
 
+write_hook() {  # $1 = hook, $2 = extra line
+  printf '#!/bin/sh\n# rustdesk-power: release every commit on power-buttons to the PC and phone (release.sh --setup wrote this)\n%s[ "$(git rev-parse --abbrev-ref HEAD)" = power-buttons ] || exit 0\nMSYS_NO_PATHCONV=1 schtasks.exe /run /tn RustDeskPowerReleaseNow >/dev/null 2>&1\necho "release: started RustDeskPowerReleaseNow (log: C:/Users/Filip/.claude/logs-safe-to-delete/rustdesk-power/release/latest.txt)"\nexit 0\n' "${2:-}" > "$G/hooks/$1"
+  chmod +x "$G/hooks/$1"
+}
 if [ "$MODE" = --setup ]; then
-  printf '#!/bin/sh\n# rustdesk-power: release every commit on power-buttons to the PC and phone (release.sh --setup wrote this)\n[ "$(git rev-parse --abbrev-ref HEAD)" = power-buttons ] || exit 0\nMSYS_NO_PATHCONV=1 schtasks.exe /run /tn RustDeskPowerReleaseNow >/dev/null 2>&1\necho "release: started RustDeskPowerReleaseNow (log: C:/Users/Filip/.claude/logs-safe-to-delete/rustdesk-power/release/latest.txt)"\nexit 0\n' > "$G/hooks/post-commit"
-  chmod +x "$G/hooks/post-commit"
+  # Git runs post-commit for a commit only: a merge or a plain pull runs post-merge, a pull with rebase post-rewrite
+  # (which also runs after "commit --amend", where post-commit already did the work).
+  write_hook post-commit; write_hook post-merge; write_hook post-rewrite '[ "${1:-}" = rebase ] || exit 0
+'
   ps1 -Do setup; exit $?
 fi
 
-# Quick no-op for the 15-min task: nothing pending, no log, no lock.
-if [ "$MODE" = --install-pending ] && [ "$(get pc_pending)" != 1 ] && [ "$(get phone_pending)" != 1 ]; then exit 0; fi
+# Edits that are not committed, in what goes into a build (new files included).
+dirty() { git status --porcelain -- $RUST_PATHS flutter android ':!flutter/pubspec.lock' 2>/dev/null; }
+retry() { [ "$(get "$1_build")" = failed ] && [ "$(num "$1_tries")" -lt 2 ]; }
+build_owed() { { retry pc || retry phone || [ "$(get wait_clean)" = 1 ]; } && [ -z "$(dirty)" ]; }
+
+# Quick no-op for the 15-min task: nothing pending, nothing put off: no log, no lock.
+if [ "$MODE" = --install-pending ] && [ "$(get pc_pending)" != 1 ] && [ "$(get phone_pending)" != 1 ] &&
+   [ ! -f "$RERUN" ] && ! build_owed; then exit 0; fi
 
 mkdir -p "$LOGDIR"
+# The run that holds the lock is gone (PC restart, task ended): its bash.exe does not run any more.
+lock_dead() {
+  local pid out; pid=$(cat "$LOCK/pid" 2>/dev/null); [ -n "$pid" ] || return 1
+  out=$(tasklist.exe //FI "PID eq $pid" //NH 2>/dev/null); [ -n "$out" ] && ! echo "$out" | grep -qi '^bash\.exe'
+}
 if ! mkdir "$LOCK" 2>/dev/null; then
-  if [ -n "$(find "$LOCK" -maxdepth 0 -mmin +150 2>/dev/null)" ]; then rm -rf "$LOCK"; mkdir "$LOCK" || exit 0
-  else [ "$MODE" = full ] && touch "$RERUN"; echo "release already running; it will run again when done"; exit 0; fi
+  if lock_dead || [ -n "$(find "$LOCK" -maxdepth 0 -mmin +150 2>/dev/null)" ]; then rm -rf "$LOCK"; mkdir "$LOCK" || exit 0
+  else
+    [ "$MODE" != --install-pending ] && [ ! -f "$RERUN" ] && echo "$MODE" > "$RERUN"
+    echo "release already running; it will run again when done"; exit 0
+  fi
 fi
 trap 'rm -rf "$LOCK"' EXIT
+cat /proc/$$/winpid > "$LOCK/pid"
 TS=$(date -u +%Y-%m-%d-%H%M%S); LOG=$LOGDIR/$TS.log
 echo "$LOG" > "$LOGDIR/latest.txt"
 exec >>"$LOG" 2>&1 </dev/null  # a headless console as stdin makes flutter.bat exit 255
 say "release.sh $MODE  HEAD $(git rev-parse --short HEAD)  log $LOG"
 
-fp_rust() { { git rev-parse $(for p in $RUST_PATHS; do echo HEAD:$p; done); git diff HEAD -- $RUST_PATHS; } | sha1sum | cut -c1-12; }
-fp_app() { { git rev-parse HEAD:flutter HEAD:android; git diff HEAD -- flutter android ':!flutter/pubspec.lock';
-             git ls-files -o --exclude-standard -z flutter/lib android | xargs -0 -r sha1sum; } | sha1sum | cut -c1-12; }
+# Fingerprints of what goes into a build. "clean" = of the commit alone, as if nothing were edited.
+fp_rust() { { git rev-parse $(for p in $RUST_PATHS; do echo HEAD:$p; done); [ "${1:-}" = clean ] || git diff HEAD -- $RUST_PATHS; } | sha1sum | cut -c1-12; }
+fp_app() { { git rev-parse HEAD:flutter HEAD:android
+             if [ "${1:-}" != clean ]; then
+               git diff HEAD -- flutter android ':!flutter/pubspec.lock'
+               git ls-files -o --exclude-standard -z flutter/lib android | xargs -0 -r sha1sum
+             fi; } | sha1sum | cut -c1-12; }
+sig() { cat "$@" 2>/dev/null | sha1sum | cut -c1-12; }
+pc_sig() { sig "$REL/data/app.so" "$REL/librustdesk.dll" "$REL/rustdesk.exe"; }
 mtime() { stat -c %Y "$1" 2>/dev/null || echo 0; }
 
 # Phone: LAN first; the relay only when the phone is on Wi-Fi (the 32 MB APK eats mobile data otherwise).
@@ -58,7 +93,7 @@ phone_serial() {
 }
 phone_vc() { timeout 15 "$ADB" -s "$1" shell "dumpsys package $PKG | grep -m1 versionCode" 2>/dev/null | sed -n 's/.*versionCode=\([0-9]*\).*/\1/p'; }
 
-build_pc() {  # $1 = 1 when Rust changed, $2 = 1 when the app changed
+build_pc() {  # $1 = 1 when Rust changed
   local t0; t0=$(date +%s)
   if [ "$1" = 1 ]; then
     say "PC: cargo build (Rust changed)"
@@ -71,7 +106,7 @@ build_pc() {  # $1 = 1 when Rust changed, $2 = 1 when the app changed
   if [ $rc != 0 ] || echo "$out" | grep -q 'Build process failed'; then say "FAIL flutter build windows (exit $rc)"; return 1; fi
   # app.so only changes when the Dart did, so the success line is the check, not its time.
   if ! echo "$out" | grep -q 'Built build.windows.x64.runner.Release.rustdesk.exe'; then say "FAIL no 'Built ...rustdesk.exe' line"; return 1; fi
-  if ! cmp -s "$P/target/release/librustdesk.dll" "$REL/librustdesk.dll"; then say "FAIL Release dll != target dll"; return 1; fi
+  if ! cmp -s "$DLL" "$REL/librustdesk.dll"; then say "FAIL Release dll != target dll"; return 1; fi
   say "PC build OK: app.so $(date -d @"$(mtime "$REL/data/app.so")" +%m/%d-%T), dll $(date -d @"$(mtime "$REL/librustdesk.dll")" +%m/%d-%T)"
 }
 
@@ -88,6 +123,11 @@ build_phone() {
 }
 
 install_pc() {
+  local want; want=$(get pc_sig)
+  if [ -n "$want" ] && [ "$(pc_sig)" != "$want" ]; then
+    say "PC: the Release folder no longer holds the build that was waiting (built by hand since?): not installing it, building again"
+    put pc_pending 0; put pc_build failed; put pc_tries 0; return 3
+  fi
   local busy; busy=$(ps1 -Do busy)
   # The helper ends with "checked". Anything else, no answer at all included, means: do not install.
   if [ "$busy" != checked ]; then
@@ -114,29 +154,79 @@ install_phone() {
   say "FAIL phone install (has ${got:-none}, wanted $want; stays pending)"; return 1
 }
 
+failed() {  # $1 = pc or phone, $2 = its name for Filip
+  if [ "$(num "$1_tries")" -lt 2 ]; then say "the 15-min task tries the $2 build once more"
+  else ps1 -Do tell -Text "The $2 build of RustDesk Power failed twice. Nothing new was installed." || true; fi
+}
+# The files changed while they were being built: the build is not of the commit. Not a failed try.
+moved() { put "$1_tries" $(($(num "$1_tries") - 1)); put wait_clean 1; say "files changed during the build: not installing it"; }
+
 release_once() {
-  local rfp afp rust=0 app_pc=0 app_phone=0
-  rfp=$(fp_rust); afp=$(fp_app)
+  local rfp afp rust=0 app_pc=0 app_phone=0 edits
+  # A phone build that was killed leaves its own edits in the tree, which would look like someone's work.
+  local gradle=$P/flutter/android/app/build.gradle
+  if grep -q 'applicationId "church' "$gradle" 2>/dev/null && [ -n "$(find "$gradle" -mmin +60)" ]; then
+    say "a phone build was cut off: taking its edits out"; bash "$P/android/build-phone.sh" --undo
+  fi
+  rfp=$(fp_rust); afp=$(fp_app); edits=$(dirty)
+  if [ -n "$edits" ] && [ "$MODE" != --with-edits ]; then
+    if [ "$(get rust)$(get app_pc)$(get app_phone)" = "$(fp_rust clean)$(fp_app clean)$(fp_app clean)" ]; then
+      put wait_clean 0; say "nothing to build in this commit"; return
+    fi
+    put wait_clean 1; RESULT_PC="waiting for edits to be committed"; RESULT_PHONE=$RESULT_PC
+    say "build WAITS: these files have edits that are not committed (--with-edits builds them anyway)"
+    echo "$edits" | head -20; return
+  fi
+  put wait_clean 0
   if [ -z "$(get rust)" ]; then  # first run: Rust is stale only if a Rust commit is newer than the built dll
-    [ "$(git log -1 --format=%ct -- $RUST_PATHS)" -gt "$(mtime "$P/target/release/librustdesk.dll")" ] && rust=1 || put rust "$rfp"
+    [ "$(git log -1 --format=%ct -- $RUST_PATHS)" -gt "$(mtime "$DLL")" ] && rust=1 || put rust "$rfp"
   fi
   [ "$(get rust)" != "$rfp" ] && rust=1
+  # Someone built the dll by hand since, perhaps from edits that were never committed.
+  [ -n "$(get rust_sig)" ] && [ "$(get rust_sig)" != "$(sig "$DLL")" ] && rust=1
   [ "$(get app_pc)" != "$afp" ] && app_pc=1
   [ "$(get app_phone)" != "$afp" ] && app_phone=1
   say "changed: rust=$rust pc_app=$app_pc phone_app=$app_phone (rust $rfp, app $afp)"
-  if [ $rust = 1 ] || [ $app_pc = 1 ]; then
-    if build_pc $rust $app_pc; then put rust "$rfp"; put app_pc "$afp"; put pc_pending 1; else RESULT_PC="build FAILED"; fi
+  if [ $rust = 1 ] || [ $app_pc = 1 ] || [ "$(get pc_build)" = failed ]; then
+    if [ "$(num pc_tries)" -ge 2 ]; then RESULT_PC="build FAILED twice, waits for the next commit"; else
+      # Stays like this when the build is cut off. An older build that waited is gone too: the folder can now
+      # hold half of the new build and half of the old.
+      put pc_pending 0; put pc_build failed; put pc_tries $(($(num pc_tries) + 1))
+      if ! build_pc $rust; then RESULT_PC="build FAILED"; failed pc PC
+      elif [ "$MODE" != --with-edits ] && [ "$(fp_rust)$(fp_app)" != "$rfp$afp" ]; then RESULT_PC="files changed during the build"; moved pc
+      else put rust "$rfp"; put rust_sig "$(sig "$DLL")"; put app_pc "$afp"; put pc_sig "$(pc_sig)"; put pc_build ok; put pc_pending 1; fi
+    fi
   fi
-  if [ $app_phone = 1 ]; then
-    if build_phone; then put app_phone "$afp"; put phone_pending 1; else RESULT_PHONE="build FAILED"; fi
+  if [ $app_phone = 1 ] || [ "$(get phone_build)" = failed ]; then
+    if [ "$(num phone_tries)" -ge 2 ]; then RESULT_PHONE="build FAILED twice, waits for the next commit"; else
+      put phone_pending 0; put phone_build failed; put phone_tries $(($(num phone_tries) + 1))
+      if ! build_phone; then RESULT_PHONE="build FAILED"; failed phone phone
+      elif [ "$MODE" != --with-edits ] && [ "$(fp_app)" != "$afp" ]; then RESULT_PHONE="files changed during the build"; moved phone
+      else put app_phone "$afp"; put phone_build ok; put phone_pending 1; fi
+    fi
   fi
 }
 
-RESULT_PC=; RESULT_PHONE=
-if [ "$MODE" = full ]; then
-  while :; do rm -f "$RERUN"; release_once; [ -f "$RERUN" ] || break; say "new commit came in while building: again"; done
-fi
-if [ "$(get pc_pending)" = 1 ]; then install_pc; case $? in 0) RESULT_PC=installed;; 2) RESULT_PC=waiting;; *) RESULT_PC="install FAILED";; esac; fi
-if [ "$(get phone_pending)" = 1 ]; then install_phone; case $? in 0) RESULT_PHONE="installed $(get phone_vc)";; 2) RESULT_PHONE=waiting;; *) RESULT_PHONE="install FAILED";; esac; fi
-say "RESULT pc=${RESULT_PC:-up to date} phone=${RESULT_PHONE:-up to date}"
-put last_result "$TS pc=${RESULT_PC:-up to date} phone=${RESULT_PHONE:-up to date}"
+install_waiting() {
+  if [ "$(get pc_pending)" = 1 ]; then
+    install_pc; case $? in 0) RESULT_PC=installed;; 2) RESULT_PC=waiting;; 3) RESULT_PC="build replaced, building again";; *) RESULT_PC="install FAILED";; esac
+  fi
+  if [ "$(get phone_pending)" = 1 ]; then
+    install_phone; case $? in 0) RESULT_PHONE="installed $(get phone_vc)";; 2) RESULT_PHONE=waiting;; *) RESULT_PHONE="install FAILED";; esac
+  fi
+}
+
+main() {
+  [ "$MODE" = --install-pending ] && [ -f "$RERUN" ] && MODE=$(cat "$RERUN")  # a commit that a cut-off run never saw
+  while :; do
+    RESULT_PC=; RESULT_PHONE=; rm -f "$RERUN"
+    if [ "$MODE" != --install-pending ]; then put pc_tries 0; put phone_tries 0; release_once
+    elif build_owed; then release_once; fi
+    [ -f "$RERUN" ] || install_waiting
+    [ -f "$RERUN" ] || break
+    MODE=$(cat "$RERUN"); say "a new commit came in meanwhile: again"
+  done
+  say "RESULT pc=${RESULT_PC:-up to date} phone=${RESULT_PHONE:-up to date}"
+  put last_result "$TS pc=${RESULT_PC:-up to date} phone=${RESULT_PHONE:-up to date}"
+}
+main; exit  # on one line: bash has read all of the file by now, so a commit that changes it cannot break this run

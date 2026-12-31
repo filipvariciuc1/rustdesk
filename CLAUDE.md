@@ -6,10 +6,11 @@ seat tabs. **This repository is public: never write a PIN, password, token or pr
 - Tabs and cards: `flutter/lib/desktop/pages/` (`computers_tab.dart`, `android_tab.dart`), `flutter/lib/common/` (`church_sync.dart`,
   `church_android.dart`). Rust: `src/`. Scripts for device tabs: `android/`. Seat tabs: `rdp-view/`. Sync hub (Cloudflare Worker + D1):
   `church-sync-hub/`.
-- **Every commit on `power-buttons` releases by itself**: the post-commit hook runs `./release.sh`, which builds what changed and installs it on
-  his PC and phone. Commit only what may go live. To try a change on his devices before a commit, run `./release.sh` in the background.
+- **Every commit, merge or pull on `power-buttons` releases by itself**: a git hook runs `./release.sh`, which builds what changed and installs it
+  on his PC and phone. Commit only what may go live. While files are edited and not committed it waits, so finish or commit yours. To try a change
+  on his devices before a commit, run `./release.sh --with-edits` in the background.
   Result: `.git/release-state` and the log named in `C:/Users/Filip/.claude/logs-safe-to-delete/rustdesk-power/release/latest.txt`.
-- Lost hook or fresh clone: `./release.sh --setup`. How to switch it off: `docs/notes.md`.
+- Lost hooks or fresh clone: `./release.sh --setup`. Tests of the release scripts: `tests/release/`. How to switch it off: `docs/notes.md`.
 - Build by hand, in `flutter/`: `PATH=/c/dev/tools/flutter-rustdesk/bin:$PATH flutter build windows --release`. Flutter **3.24.5 only**, never the
   one on PATH. Never run `flutter_rust_bridge_codegen`. A running fork locks the build folder: the notes say how to free it.
 - Dev runs need `CHURCH_DEV=1`, or `CHURCH_TEST_ANDROID=<device id>` to open that device's tab. Without it, a dev build starts the installed app

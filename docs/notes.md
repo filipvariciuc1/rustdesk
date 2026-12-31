@@ -2,19 +2,24 @@
 
 ## Release: Filip's PC and phone always run the newest build (permanent rule, 12/04/2026)
 - Filip: "make sure theyre always up to date as you are fixing and tweaking and releasing new ones to my phone/pc".
-- Every commit on `power-buttons` releases by itself: `.git/hooks/post-commit` runs task `RustDeskPowerReleaseNow`
+- Every commit, merge or pull on `power-buttons` releases by itself: `.git/hooks/post-commit`, `post-merge` and
+  `post-rewrite` (a pull with rebase) run task `RustDeskPowerReleaseNow`
   = `./release.sh` (builds only what changed: Rust dll by git fingerprint, PC app, phone APK with the next
   build number; then installs both and checks them). For a change you want on his devices before committing,
-  run `./release.sh` yourself in the background. Log: `latest.txt` in
+  run `./release.sh --with-edits` yourself in the background. Log: `latest.txt` in
   `C:/Users/Filip/.claude/logs-safe-to-delete/rustdesk-power/release/`; state in `.git/release-state`.
-- It never installs over a live RustDesk session on the PC (`release-helper.ps1 -Do busy`: TCP links or tab
-  programs) or while the phone app is on screen: it marks it pending and task `RustDeskPowerRelease`
+- Since 12/31/2026 it builds the commit, not the folder: while `src`, `libs`, `flutter` or `android` hold edits that are
+  not committed, it waits (`wait_clean=1` in the state) and the 15-min task builds once they are committed or gone.
+- A build that fails or is cut off is tried once more by the 15-min task and never installed; after the second time
+  Windows shows a notification. A Release folder that someone built by hand since is built again, not installed.
+- It never installs over a live RustDesk session on the PC (`release-helper.ps1 -Do busy`: TCP links, UDP ports beyond
+  the two that `--server` always holds (WebRTC and direct sessions have no TCP link), or tab programs) or while the phone app is on screen: it marks it pending and task `RustDeskPowerRelease`
   (every 15 min, `--install-pending`) retries. Phone over the relay only on Wi-Fi.
 - The phone's Rust (`librustdesk.so`) is a prebuilt: a Rust-only change reaches the PC only.
 - Phone versionCode = 2000 + `--build-number` (arm64 split). The phone went to 4074 on 12/04/2026 and is on **4092** (12/20/2026, `.git/release-state`) (a release.sh
   bug passed 2074); it cannot go back down without an uninstall (never), so 4xxx is now normal and release.sh
   just takes the next number.
-- Fresh clone or lost hook: `./release.sh --setup`. Undo: delete `.git/hooks/post-commit`,
+- Fresh clone or lost hook: `./release.sh --setup`. Undo: delete `.git/hooks/post-commit`, `post-merge`, `post-rewrite`,
   `Unregister-ScheduledTask RustDeskPowerRelease,RustDeskPowerReleaseNow -Confirm:$false`.
 
 ## Build (Windows)
