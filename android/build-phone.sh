@@ -4,12 +4,12 @@
 # Install: adb -s <phone> install -r flutter/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk (never a 4xxx build, never clear data).
 P=C:/dev/rustdesk-power; AA=$P/flutter/android
 # A build that was killed leaves its edits and the key behind. Take them out, else they pass for the originals
-# below, stay for good and can end up in a commit. --undo does only this.
+# below, stay for good and can end up in a commit. --undo does only this. (-b keeps the CRLF.)
 undo() {
   rm -f $AA/key.properties $AA/app/church.jks
-  sed -i 's/org.gradle.jvmargs=-Xmx4g/org.gradle.jvmargs=-Xmx1024M/' $AA/gradle.properties
-  sed -i 's/applicationId "church.maranatharo.rustdesk"/applicationId "com.carriez.flutter_hbb"/' $AA/app/build.gradle
-  sed -i 's/android:label="RustDesk Church"/android:label="RustDesk"/' $AA/app/src/main/AndroidManifest.xml
+  sed -b -i 's/org.gradle.jvmargs=-Xmx4g/org.gradle.jvmargs=-Xmx1024M/' $AA/gradle.properties
+  sed -b -i 's/applicationId "church.maranatharo.rustdesk"/applicationId "com.carriez.flutter_hbb"/' $AA/app/build.gradle
+  sed -b -i 's/android:label="RustDesk Church"/android:label="RustDesk"/' $AA/app/src/main/AndroidManifest.xml
 }
 undo; [ "$1" = --undo ] && exit 0
 D="$1"; N="${2:?build number}"; mkdir -p "$D/orig"
@@ -22,9 +22,9 @@ restore() {
   echo "RESTORED $(date +%T)"
 }
 trap restore EXIT
-sed -i 's/org.gradle.jvmargs=-Xmx1024M/org.gradle.jvmargs=-Xmx4g/' $AA/gradle.properties
-sed -i 's/applicationId "com.carriez.flutter_hbb"/applicationId "church.maranatharo.rustdesk"/' $AA/app/build.gradle
-sed -i '0,/android:label="RustDesk"/s//android:label="RustDesk Church"/' $AA/app/src/main/AndroidManifest.xml
+sed -b -i 's/org.gradle.jvmargs=-Xmx1024M/org.gradle.jvmargs=-Xmx4g/' $AA/gradle.properties
+sed -b -i 's/applicationId "com.carriez.flutter_hbb"/applicationId "church.maranatharo.rustdesk"/' $AA/app/build.gradle
+sed -b -i '0,/android:label="RustDesk"/s//android:label="RustDesk Church"/' $AA/app/src/main/AndroidManifest.xml
 grep jvmargs $AA/gradle.properties; grep applicationId $AA/app/build.gradle; grep -m1 'label="RustDesk Church"' $AA/app/src/main/AndroidManifest.xml
 vault run rustdesk-android-signing -- bash -c 'printf "%s" "$RUSTDESK_ANDROID_SIGNING_KEYSTORE_B64" | base64 -d > C:/dev/rustdesk-power/flutter/android/app/church.jks && printf "storePassword=%s\nkeyPassword=%s\nkeyAlias=church\nstoreFile=church.jks\n" "$RUSTDESK_ANDROID_SIGNING_PASSWORD" "$RUSTDESK_ANDROID_SIGNING_PASSWORD" > C:/dev/rustdesk-power/flutter/android/key.properties'
 ls -la $AA/key.properties $AA/app/church.jks | awk '{print $5, $NF}'

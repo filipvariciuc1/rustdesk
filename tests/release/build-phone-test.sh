@@ -12,7 +12,7 @@ if grep -v '^#' "$W/build-phone.sh" | grep -n 'dev/rustdesk\|bin/flutter' | grep
 printf '#!/bin/bash\necho key > "$W/repo/flutter/android/app/church.jks"; echo pass > "$W/repo/flutter/android/key.properties"\n' > "$W/bin/vault"
 printf '#!/bin/bash\ngrep -c "church.maranatharo" "$W/repo/flutter/android/app/build.gradle" > "$W/seen"\n[ -f "$W/kill" ] && kill -9 $PPID\nexit 0\n' > "$W/bin/flutter"
 chmod +x "$W"/bin/*; export PATH=$(cygpath -u "$W")/bin:$PATH
-sums() { ( cd "$1" && cat $FILES | tr -d '\r' | sha1sum ); }
+sums() { ( cd "$1" && cat $FILES | sha1sum ); }
 WANT=$(sums "$R")
 bash "$W/build-phone.sh" "$W/d1" 1 >/dev/null 2>&1; check 'a normal build puts the files back' '[ "$(sums "$W/repo")" = "$WANT" ] && [ "$(cat "$W/seen")" = 1 ]'
 touch "$W/kill"; bash "$W/build-phone.sh" "$W/d2" 2 >/dev/null 2>&1; rm "$W/kill"
