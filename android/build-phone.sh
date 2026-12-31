@@ -1,8 +1,18 @@
 #!/bin/bash
-# Phone APK build (church.maranatharo.rustdesk), 4g heap. Usage: android/build-phone.sh <scratch dir> <build number>
+# Phone APK build (church.maranatharo.rustdesk), 4g heap. Usage: android/build-phone.sh <scratch dir> <build number>, or --undo
 # Signing key comes from the vault; build.gradle, gradle.properties, AndroidManifest.xml are restored on exit.
 # Install: adb -s <phone> install -r flutter/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk (never a 4xxx build, never clear data).
-D="$1"; N="${2:?build number}"; mkdir -p "$D/orig"; P=C:/dev/rustdesk-power; AA=$P/flutter/android
+P=C:/dev/rustdesk-power; AA=$P/flutter/android
+# A build that was killed leaves its edits and the key behind. Take them out, else they pass for the originals
+# below, stay for good and can end up in a commit. --undo does only this.
+undo() {
+  rm -f $AA/key.properties $AA/app/church.jks
+  sed -i 's/org.gradle.jvmargs=-Xmx4g/org.gradle.jvmargs=-Xmx1024M/' $AA/gradle.properties
+  sed -i 's/applicationId "church.maranatharo.rustdesk"/applicationId "com.carriez.flutter_hbb"/' $AA/app/build.gradle
+  sed -i 's/android:label="RustDesk Church"/android:label="RustDesk"/' $AA/app/src/main/AndroidManifest.xml
+}
+undo; [ "$1" = --undo ] && exit 0
+D="$1"; N="${2:?build number}"; mkdir -p "$D/orig"
 cp $AA/app/build.gradle $AA/gradle.properties $AA/app/src/main/AndroidManifest.xml "$D/orig/"
 restore() {
   rm -f $AA/key.properties $AA/app/church.jks
