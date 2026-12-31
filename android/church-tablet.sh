@@ -111,7 +111,7 @@ lookup() {
   rm -f "$TMPF"
 
   IP=$(echo "$OUT" | grep -oE '(inet |IP: /)[0-9.]+' | grep -oE '[0-9.]+$' | head -1)
-  SNO=$(echo "$OUT" | tr -d '\r' | grep -oE '^SNO=[A-Za-z0-9._-]+' | cut -d= -f2 | head -1)
+  SNO=$(echo "$OUT" | tr -d '\r' | grep -oE 'SNO=[A-Za-z0-9._-]+' | cut -d= -f2 | head -1)
   echo "$OUT" | grep -E 'TLSPORT|LISTEN' | tr -s ' ' | sed "s/^/[$NN]   /"
   # Candidates: adbd's own port first, then every high wildcard port. Even the property can
   # name a dead listener (Director 12/03/2026: property 41213 silent, 33761 answered), so
