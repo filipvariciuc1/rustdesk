@@ -2754,7 +2754,13 @@ pub fn rdp_skip_cert_warning(secs: u64) {
             }
         };
         if st.0 == 0 {
-            st.1 = Some(key.get_value::<u32, _>(VALUE).ok());
+            // A 0 found here is ours, left by a run that was closed before it could put the
+            // setting back. Saving it as the user's own would turn the warning off for good.
+            st.1 = Some(
+                key.get_value::<u32, _>(VALUE)
+                    .ok()
+                    .filter(|level| *level != 0),
+            );
         }
         if let Err(err) = key.set_value(VALUE, &0u32) {
             log::warn!("rdp: cannot set {}: {}", VALUE, err);
