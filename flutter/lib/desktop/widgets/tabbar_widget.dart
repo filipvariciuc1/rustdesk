@@ -92,6 +92,15 @@ CancelFunc showRightMenu(ToastBuilder builder,
   );
 }
 
+/// The tab to show once the tab at [index] is gone, of [len] tabs with
+/// [selected] on screen. Closing any other tab keeps the same one on screen:
+/// else keys and clicks go to another PC than the one he is looking at.
+int selectedAfterRemove(int index, int selected, int len) {
+  if (index > selected) return selected;
+  if (index < selected || index == len - 1) return max(0, selected - 1);
+  return 0;
+}
+
 class DesktopTabController {
   final state = DesktopTabState().obs;
   final DesktopTabType tabType;
@@ -134,13 +143,7 @@ class DesktopTabController {
     final len = state.value.tabs.length;
     if (index < 0 || index > len - 1) return;
     final key = state.value.tabs[index].key;
-    final currentSelected = state.value.selected;
-    int toIndex = 0;
-    if (index == len - 1) {
-      toIndex = max(0, currentSelected - 1);
-    } else if (index < len - 1 && index < currentSelected) {
-      toIndex = max(0, currentSelected - 1);
-    }
+    final toIndex = selectedAfterRemove(index, state.value.selected, len);
     state.value.tabs.removeAt(index);
     state.value.scrollController.itemCount = state.value.tabs.length;
     jumpTo(toIndex);
