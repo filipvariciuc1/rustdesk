@@ -89,7 +89,10 @@ build_phone() {
 
 install_pc() {
   local busy; busy=$(ps1 -Do busy)
-  if [ -n "$busy" ]; then say "PC install WAITS (RustDesk in use: $(echo "$busy" | head -3 | tr '\n' ' '))"; return 2; fi
+  # The helper ends with "checked". Anything else, no answer at all included, means: do not install.
+  if [ "$busy" != checked ]; then
+    say "PC install WAITS (RustDesk in use: $(echo "${busy:-the check gave no answer}" | grep -vx checked | head -3 | tr '\n' ' '))"; return 2
+  fi
   say "PC: install.ps1 -Force"
   local out; out=$(powershell.exe -NoProfile -ExecutionPolicy Bypass -File 'C:\dev\tools\rustdesk-power-app\install.ps1' -Force 2>&1 | tr -d '\r')
   echo "$out" | tail -15
