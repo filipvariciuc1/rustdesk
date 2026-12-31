@@ -29,11 +29,26 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.util.Random
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
+
+/** True when [m] is a finger move and [later] holds a newer move of the same finger, with no
+ *  other message in between. Each message waits for its own answer, so on a slow link the old
+ *  moves would keep the picture seconds behind the finger. */
+internal fun replacedMove(m: ByteArray, later: Iterable<ByteArray>): Boolean {
+    fun isMove(b: ByteArray) = b.size == 32 && b[0].toInt() == 2 && b[1].toInt() == MotionEvent.ACTION_MOVE
+    if (!isMove(m)) return false
+    for (l in later) {
+        if (!isMove(l)) return false
+        if ((2 until 10).all { l[it] == m[it] }) return true // the pointer id
+    }
+    return false
+}
 
 class DeviceScreenActivity : Activity() {
     companion object {
         private const val TAG = "DeviceScreen"
+        private const val CTL_RESET_VIDEO: Byte = 17
         const val EXTRA_NAME = "name"
         const val EXTRA_ADDR = "addr"
         const val EXTRA_POWER = "power"
@@ -49,6 +64,7 @@ class DeviceScreenActivity : Activity() {
     private lateinit var surface: SurfaceView
     private lateinit var status: TextView
     @Volatile private var surfaceReady = false
+    @Volatile private var surfacesLost = 0 // Home, screen off: each time Android takes the surface away
     @Volatile private var finished = false
     @Volatile private var adb: MiniAdb? = null
     @Volatile private var control: AdbStream? = null
@@ -98,9 +114,16 @@ class DeviceScreenActivity : Activity() {
 
         frame.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fitSurface() }
         surface.holder.addCallback(object : SurfaceHolder.Callback {
-            override fun surfaceCreated(h: SurfaceHolder) { surfaceReady = true }
+            override fun surfaceCreated(h: SurfaceHolder) {
+                surfaceReady = true
+                // Back from Home or screen off: the video starts over, on this new surface.
+                if (videoW > 0) controlQueue.offer(byteArrayOf(CTL_RESET_VIDEO))
+            }
             override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, hh: Int) {}
-            override fun surfaceDestroyed(h: SurfaceHolder) { surfaceReady = false }
+            override fun surfaceDestroyed(h: SurfaceHolder) {
+                surfacesLost++
+                surfaceReady = false
+            }
         })
         surface.setOnTouchListener { v, e -> onTouch(v, e); true }
 
@@ -190,19 +213,27 @@ class DeviceScreenActivity : Activity() {
             thread(name = "scrcpy-control") {
                 try {
                     while (!finished) {
-                        val m = controlQueue.take()
+                        val m = controlQueue.poll(20, TimeUnit.SECONDS)
+                        if (m == null) {
+                            // A still screen sends nothing, so ask if the device is there at all.
+                            if (!a.answers()) throw IOException("no answer")
+                            continue
+                        }
                         if (m.isEmpty()) break
-                        c.write(m)
+                        if (!replacedMove(m, controlQueue)) c.write(m)
                     }
                 } catch (e: Exception) {
                     Log.i(TAG, "control ended: $e")
+                    a.close() // ends the picture too: a frozen one looks alive
                 }
             }
             decode(DataInputStream(video.input))
             if (!finished) setStatus("$name disconnected.")
         } catch (e: Exception) {
             Log.e(TAG, "mirror failed", e)
-            if (!finished) setStatus("Could not open $name.\n${e.message ?: e.javaClass.simpleName}")
+            if (!finished) setStatus(
+                if (videoW > 0) "$name disconnected."
+                else "Could not open $name.\n${e.message ?: e.javaClass.simpleName}")
         } finally {
             adb?.close()
         }
@@ -216,28 +247,41 @@ class DeviceScreenActivity : Activity() {
         val header = ByteArray(12)
         var codec: MediaCodec? = null
         var out: Thread? = null
+        var lost = 0
+        fun drop() {
+            codec?.let {
+                try { it.stop() } catch (_: Exception) {}
+                it.release()
+            }
+            codec = null
+        }
         try {
             while (!finished) {
                 input.readFully(header)
+                // The decoder is tied to the surface it started on. Without it: skip the video until
+                // the new surface asks for a new start (surfaceCreated).
+                if (codec != null && lost != surfacesLost) drop()
                 val hb = ByteBuffer.wrap(header)
                 if (header[0].toInt() and 0x80 != 0) {
                     hb.int
                     val w = hb.int
                     val h = hb.int
-                    codec?.let { old ->
-                        try { old.stop() } catch (_: Exception) {}
-                        old.release()
-                    }
+                    drop()
                     out?.join(500)
+                    lost = surfacesLost
                     videoW = w
                     videoH = h
                     ui.post { fitSurface() }
-                    while (!surfaceReady && !finished) Thread.sleep(20)
-                    val f = MediaFormat.createVideoFormat("video/avc", w, h)
+                    if (!surfaceReady) continue
                     val mc = MediaCodec.createDecoderByType("video/avc")
-                    mc.configure(f, surface.holder.surface, null, 0)
-                    mc.start()
                     codec = mc
+                    try {
+                        mc.configure(MediaFormat.createVideoFormat("video/avc", w, h), surface.holder.surface, null, 0)
+                        mc.start()
+                    } catch (e: Exception) {
+                        if (lost == surfacesLost) throw e
+                        continue
+                    }
                     out = thread(name = "scrcpy-render") { render(mc) }
                     setStatus(null)
                     continue
@@ -250,20 +294,21 @@ class DeviceScreenActivity : Activity() {
                 val mc = codec ?: continue
                 val config = ptsFlags and (1L shl 62) != 0L
                 val pts = if (config) 0L else ptsFlags and ((1L shl 61) - 1)
-                var idx = -1
-                while (idx < 0 && !finished) idx = mc.dequeueInputBuffer(10_000)
-                if (idx < 0) break
-                val buf = mc.getInputBuffer(idx) ?: continue
-                buf.clear()
-                buf.put(data)
-                mc.queueInputBuffer(idx, 0, size, pts,
-                    if (config) MediaCodec.BUFFER_FLAG_CODEC_CONFIG else 0)
+                try {
+                    var idx = -1
+                    while (idx < 0 && !finished && lost == surfacesLost) idx = mc.dequeueInputBuffer(10_000)
+                    if (idx < 0) continue
+                    val buf = mc.getInputBuffer(idx) ?: continue
+                    buf.clear()
+                    buf.put(data)
+                    mc.queueInputBuffer(idx, 0, size, pts,
+                        if (config) MediaCodec.BUFFER_FLAG_CODEC_CONFIG else 0)
+                } catch (e: IllegalStateException) {
+                    if (lost == surfacesLost) throw e
+                }
             }
         } finally {
-            codec?.let {
-                try { it.stop() } catch (_: Exception) {}
-                it.release()
-            }
+            drop()
         }
     }
 
@@ -296,8 +341,14 @@ class DeviceScreenActivity : Activity() {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN ->
                 send(MotionEvent.ACTION_DOWN, e.actionIndex)
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL ->
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP ->
                 send(MotionEvent.ACTION_UP, e.actionIndex)
+            MotionEvent.ACTION_CANCEL -> {
+                // Android took the gesture over (a back swipe): the other device must not see a tap.
+                // Its cancel comes first, then every finger is lifted, so that none stays down there.
+                send(MotionEvent.ACTION_CANCEL, 0)
+                for (i in 0 until e.pointerCount) send(MotionEvent.ACTION_UP, i)
+            }
             MotionEvent.ACTION_MOVE ->
                 for (i in 0 until e.pointerCount) send(MotionEvent.ACTION_MOVE, i)
         }

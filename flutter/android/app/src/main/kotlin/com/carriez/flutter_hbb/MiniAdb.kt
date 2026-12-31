@@ -325,6 +325,13 @@ class MiniAdb private constructor(private val sock: Socket) {
         return s
     }
 
+    /** Does the device still answer? A link that went away without a word shows no error by itself. */
+    fun answers(): Boolean {
+        val s = open("shell:exit") ?: return false
+        s.close()
+        return true
+    }
+
     /** Runs a short command and returns what it printed. */
     fun shell(cmd: String): String {
         val s = open("shell:$cmd") ?: throw IOException("shell refused")
