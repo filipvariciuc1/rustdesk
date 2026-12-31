@@ -1,9 +1,10 @@
 ﻿# release-helper.ps1, used by release.sh. ASCII only.
 #   -Do busy  : prints one line per reason the PC RustDesk is in use, then "checked". Only "checked" =
 #               safe to reinstall. No "checked" at the end = the check itself failed: do not install.
+#   -Do tell -Text <words> : a Windows notification (a build failed twice)
 #   -Do setup : (re)creates the scheduled tasks RustDeskPowerRelease (every 15 min, installs pending
 #               builds) and RustDeskPowerReleaseNow (on demand, run by the post-commit hook)
-param([string]$Do = 'busy')
+param([string]$Do = 'busy', [string]$Text = '')
 if ($Do -eq 'busy') {
   $ids = @(Get-Process rustdesk -EA SilentlyContinue | ForEach-Object { [int]$_.Id })
   if (-not $ids) { 'checked'; exit 0 }
@@ -32,6 +33,13 @@ if ($Do -eq 'busy') {
     ForEach-Object { 'tab program: {0} (pid {1})' -f $_.Name, $_.ProcessId }
   'checked'
   exit 0
+}
+if ($Do -eq 'tell') {
+  Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+  $n = New-Object System.Windows.Forms.NotifyIcon
+  $n.Icon = [System.Drawing.SystemIcons]::Warning; $n.Visible = $true
+  $n.ShowBalloonTip(10000, 'RustDesk Power', $Text, [System.Windows.Forms.ToolTipIcon]::Warning)
+  Start-Sleep 10; $n.Dispose(); exit 0
 }
 if ($Do -eq 'setup') {
   $bash = 'C:\Program Files\Git\bin\bash.exe'
