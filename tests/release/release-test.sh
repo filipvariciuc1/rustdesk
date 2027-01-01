@@ -56,7 +56,8 @@ EOF
 case "$*" in
   *get-state*) echo device;;
   *'dumpsys package'*) echo "    versionCode=$(cat "$S/phone_vc" 2>/dev/null || echo 4092) minSdk=22";;
-  *'install -r'*) echo "install phone" >> "$S/calls"; A=$S/repo/flutter/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+  *'install -r'*) echo "install phone" >> "$S/calls"; [ -f "$S/phone_full" ] && { echo 'Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]'; exit 1; }
+    A=$S/repo/flutter/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
     head -1 "$A" > "$S/phone_vc"; tail -1 "$A" > "$S/on_phone"; echo Success;;
 esac
 EOF
@@ -199,6 +200,11 @@ rm "$S/install_fails"; commit docs/notes.md more; run; check 'the next commit tr
 touch "$S/install_fails"; echo missing > "$S/service"; commit flutter/lib/main.dart dart3; : > "$S/calls"; run; for i in 1 2 3; do run --install-pending; done
 rm "$S/install_fails"; run --install-pending
 check 'an install that left the PC without the service goes on until it is repaired, told once' 'on_pc "dart3 rust1" && [ "$(st pc_service)" = ok ] && [ "$(calls "Do tell")" = 1 ]'
+
+sandbox phonefull
+touch "$S/phone_full"; commit flutter/lib/main.dart dart2; run; for i in 1 2 3 4; do run --install-pending; done
+check 'a phone that refuses the install gets it 3 times, and Filip is told once' '[ "$(calls "install phone")" = 3 ] && [ "$(calls "Do tell")" = 1 ]'
+rm "$S/phone_full"; commit docs/notes.md more; run; check 'the next commit tries it again' 'on_phone dart2'
 
 sandbox hooks  # R6
 run --setup; G="git -C $S/repo"

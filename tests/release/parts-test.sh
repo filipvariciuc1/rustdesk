@@ -11,12 +11,13 @@ take() {  # a function of release.sh by its name; the real folder is not in it
   eval "$(awk -v f="$1() {" 'index($0, f) == 1 { on = 1; print; if (/}$/) exit; next } on { print; if ($0 == "}") exit }' "$SRC" | sed 's#C:\\dev\\#X:\\#g; s#C:/dev/#X:/#g')"
 }
 for f in get num put dirty retry undo_cut_off off_branch build_owed install_pc_due install_gave_up installs owed held work wait_news wait_on \
-  edits_text gave_up tell tell_gave_up mend_service install_failed install_pc install_phone fp_rust fp_app sig pc_sig mtime moved \
+  edits_text gave_up tell tell_gave_up mend_service install_failed install_phone_due tell_phone_install install_pc install_phone fp_rust fp_app sig pc_sig mtime moved \
   release_once install_waiting idle stopped; do take $f; done
 # The stand-ins
 say() { echo "say $*" >> "$CALLS"; }
-phone_serial() { echo "ask the phone" >> "$CALLS"; }
-phone_vc() { echo 1; }
+phone_serial() { echo "ask the phone" >> "$CALLS"; cat "$W/phone_is_here" 2>/dev/null; }
+phone_vc() { cat "$W/phone_has" 2>/dev/null || echo 1; }
+timeout() { case "$*" in *'install -r'*) echo "install phone" >> "$CALLS"; echo "Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]";; esac; }
 sleep() { echo "sleep $*" >> "$CALLS"; }
 SERVICE=Running
 ps1() { echo "ps1 $*" >> "$CALLS"; case "$*" in *busy*) echo checked;; *service*) echo "$SERVICE";; esac; }
@@ -45,7 +46,7 @@ printf 'flutter/build/\ntarget/\n' > .gitignore
 git init -q -b power-buttons; git config user.name t; git config user.email t@example.com; git config core.autocrlf false
 git add -A; git commit -qm one
 reset() {  # back to: everything built and installed, folder clean, on power-buttons
-  git checkout -qf power-buttons; git clean -qfd; rm -rf "$STATE" "$RERUN" "$W"/*_fails "$G/phone-build"; : > "$CALLS"
+  git checkout -qf power-buttons; git clean -qfd; rm -rf "$STATE" "$RERUN" "$W"/*_fails "$W"/phone_* "$G/phone-build"; : > "$CALLS"
   MODE=--install-pending; WAITS=; DURING=; SERVICE=Running; RESULT_PC=; RESULT_PHONE=
   build_pc; put rust "$(fp_rust)"; put app_pc "$(fp_app)"; put app_phone "$(fp_app)"; put rust_sig "$(sig "$DLL")"; put pc_sig "$(pc_sig)"
   put pc_build ok; put phone_build ok; : > "$CALLS"
@@ -153,5 +154,16 @@ check 'the last install was cut off by a restart, Filip knew already: the servic
 mend_service; : > "$CALLS"; install_waiting; check 'it is gone: installed again' '[ "$(calls "^install pc")" = 1 ]'
 reset; put pc_pending 1; put pc_installs 3; check 'the third install was cut off by a restart: something to tell' '[ "$(does)" = yes ]'
 install_failed; check 'Filip is told' '[ "$(calls "Do tell")" = 1 ] && [ "$(does)" = no ]'
+
+# The phone refuses the install: no room, another signature
+reset; echo serial > "$W/phone_is_here"; put phone_vc 2; put phone_pending 1; install_waiting >> "$CALLS"; install_waiting >> "$CALLS"
+check 'the phone refuses it twice: tried again, not told yet' '[ "$(does)" = yes ] && [ "$(calls "Do tell")" = 0 ]'
+install_waiting >> "$CALLS"; check 'the third time Filip is told' '[ "$(calls "Do tell")" = 1 ] && last "Do tell" | grep -q "RustDesk on the phone could not be installed, tried 3 times."'
+check 'and it stops' '[ "$(does)" = no ]'; install_waiting >> "$CALLS"; check '(no fourth install)' '[ "$(calls "^install phone")" = 3 ]'
+check 'the result says so' 'idle phone | grep -q "install FAILED 3 times"'
+put app_phone x; MODE=full; release_once; check 'a new build starts from the beginning' '[ "$(get phone_installs)" = 0 ] && [ "$(get phone_install_told)" = 0 ] && [ "$(does)" = yes ]'
+put phone_vc 2; install_waiting >> "$CALLS"; check '(it fails once more)' '[ "$(get phone_installs)" = 1 ]'
+echo 2 > "$W/phone_has"; install_waiting; check 'an install that works ends it' '[ "$(get phone_pending)" = 0 ] && [ "$(get phone_installs)" = 0 ] && [ "$(does)" = no ]'
+reset; put phone_vc 2; put phone_pending 1; for i in 1 2 3 4; do install_waiting; done; check 'a phone that is not there is no failed install' '[ "$(num phone_installs)" = 0 ] && [ "$(does)" = yes ]'
 
 echo; [ $BAD = 0 ] && echo "all passed" || { echo "$BAD FAILED"; exit 1; }

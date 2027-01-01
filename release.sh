@@ -10,8 +10,8 @@
 # Never ships unfinished edits of another session: while files are edited and not committed, it waits.
 # Never builds or installs while the folder is on another branch, or half way through a merge, rebase or cherry-pick.
 # A build that fails, or is cut off, is tried once more by the 15-min task and never installed. A PC install that fails is
-# tried three times in all, and without end while it leaves the PC without its service. What is given up, or has waited
-# for a day, Filip is told once (a Windows notification).
+# tried three times in all, and without end while it leaves the PC without its service. A phone install that fails is
+# tried three times. What is given up, or has waited for a day, Filip is told once (a Windows notification).
 # Tests: tests/release/ (nothing real is built or installed).
 # Log: C:/Users/Filip/.claude/logs-safe-to-delete/rustdesk-power/release/<UTC time>.log (latest.txt names it)
 set -u
@@ -32,6 +32,7 @@ RUST_PATHS="src libs Cargo.toml Cargo.lock build.rs"
 # *_told=1 Filip knows that it was given up. pc_sig, rust_sig = the files that were built.
 # pc_installs = tries to install the PC build that waits, pc_install_told=1 Filip knows,
 # pc_service=down the service did not run after one, or nobody has looked yet.
+# phone_installs, phone_install_told = the same for the phone, but only tries that failed.
 # wait_clean=1 a build is put off. wait_since, wait_told = since when nothing can go out (0 = not now), and if Filip knows.
 get() { grep -m1 "^$1=" "$STATE" 2>/dev/null | cut -d= -f2-; }
 num() { local n; n=$(get "$1"); echo "${n:-0}"; }
@@ -74,8 +75,9 @@ undo_cut_off() {
 build_owed() { retry pc || retry phone || [ "$(get wait_clean)" = 1 ]; }
 # No limit while the service does not run: a service that is gone cannot be started, only an install brings it back.
 install_pc_due() { [ "$(get pc_pending)" = 1 ] && { [ "$(num pc_installs)" -lt 3 ] || [ "$(get pc_service)" = down ]; }; }
-install_gave_up() { [ "$(get pc_pending)" = 1 ] && [ "$(num pc_installs)" -ge 3 ] && [ "$(get pc_install_told)" != 1 ]; }
-installs() { install_pc_due || [ "$(get phone_pending)" = 1 ]; }
+install_phone_due() { [ "$(get phone_pending)" = 1 ] && [ "$(num phone_installs)" -lt 3 ]; }
+install_gave_up() { [ "$(get "$1_pending")" = 1 ] && [ "$(num "$1_installs")" -ge 3 ] && [ "$(get "$1_install_told")" != 1 ]; }  # $1 = pc or phone
+installs() { install_pc_due || install_phone_due; }
 owed() { installs || build_owed; }
 # What stops a release now, or nothing. Edits stop a build, not the install of a good one.
 held() {
@@ -90,7 +92,7 @@ wait_news() {
 }
 # For the 15-min task: is there something to do now. Only reads, so it needs no lock.
 work() {
-  if gave_up pc || gave_up phone || install_gave_up || [ "$(get pc_service)" = down ]; then return 0; fi
+  if gave_up pc || gave_up phone || install_gave_up pc || install_gave_up phone || [ "$(get pc_service)" = down ]; then return 0; fi
   owed || [ -f "$RERUN" ] || return 1
   [ -z "$(held)" ] || wait_news
 }
@@ -214,12 +216,19 @@ install_phone() {
   top=$(timeout 15 "$ADB" -s "$s" shell "dumpsys activity activities | grep -m1 topResumedActivity" 2>/dev/null)
   if echo "$top" | grep -q "$PKG"; then say "phone install WAITS (RustDesk Church is open on the phone)"; return 2; fi
   got=$(phone_vc "$s")
-  if [ "$got" = "$want" ]; then put phone_pending 0; say "phone already has $want"; return 0; fi
+  if [ "$got" = "$want" ]; then put phone_pending 0; put phone_installs 0; say "phone already has $want"; return 0; fi
   say "phone: adb install -r $want via $s (has ${got:-none})"
   timeout 600 "$ADB" -s "$s" install -r "$APK" 2>&1 | tail -2
   got=$(phone_vc "$s")
-  if [ "$got" = "$want" ]; then put phone_pending 0; say "phone install OK: versionCode $got"; return 0; fi
-  say "FAIL phone install (has ${got:-none}, wanted $want; stays pending)"; return 1
+  if [ "$got" = "$want" ]; then put phone_pending 0; put phone_installs 0; say "phone install OK: versionCode $got"; return 0; fi
+  put phone_installs $(($(num phone_installs) + 1))
+  say "FAIL phone install (has ${got:-none}, wanted $want; try $(num phone_installs) of 3)"; tell_phone_install; return 1
+}
+# No room, or another signature: it would fail for ever, and every try sends the whole app to the phone. Told once per build.
+tell_phone_install() {
+  install_gave_up phone || return 0
+  put phone_install_told 1
+  tell "RustDesk on the phone could not be installed, tried 3 times. It keeps the version it has. The next update tries again."
 }
 
 # A build that failed twice, or was cut off twice, is given up: Filip is told, once.
@@ -289,7 +298,7 @@ release_once() {
       put phone_pending 0; put phone_build failed; put phone_tries $(($(num phone_tries) + 1))
       if ! build_phone; then RESULT_PHONE="build FAILED"; tell_gave_up
       elif [ "$MODE" != --with-edits ] && [ "$(fp_app)" != "$afp" ]; then RESULT_PHONE="files changed during the build"; moved phone
-      else put app_phone "$afp"; put phone_build ok; put phone_pending 1; fi
+      else put app_phone "$afp"; put phone_build ok; put phone_pending 1; put phone_installs 0; put phone_install_told 0; fi
     fi
   fi
 }
@@ -298,7 +307,7 @@ install_waiting() {
   if install_pc_due; then
     install_pc; case $? in 0) RESULT_PC=installed;; 2) RESULT_PC=waiting;; 3) RESULT_PC="build replaced, building again";; *) RESULT_PC="install FAILED";; esac
   fi
-  if [ "$(get phone_pending)" = 1 ]; then
+  if install_phone_due; then
     install_phone; case $? in 0) RESULT_PHONE="installed $(get phone_vc)";; 2) RESULT_PHONE=waiting;; *) RESULT_PHONE="install FAILED";; esac
   fi
 }
@@ -306,7 +315,7 @@ install_waiting() {
 # The result of a half for which this run did nothing.
 idle() {
   if [ "$(get "$1_build")" = failed ]; then echo "build FAILED, waits for the next commit"
-  elif [ "$1" = pc ] && [ "$(get pc_pending)" = 1 ]; then echo "install FAILED 3 times, waits for the next commit"
+  elif [ "$(get "$1_pending")" = 1 ]; then echo "install FAILED 3 times, waits for the next commit"
   else echo "up to date"; fi
 }
 
@@ -327,8 +336,10 @@ main() {
     RESULT_PC=; RESULT_PHONE=; WAITS=; rm -f "$RERUN"
     if [ "$MODE" != --install-pending ]; then put pc_tries 0; put phone_tries 0; put pc_told 0; put phone_told 0
       [ "$(num pc_installs)" -lt 3 ] || put pc_installs 2  # a build whose install was given up: one more try per commit
+      [ "$(num phone_installs)" -lt 3 ] || put phone_installs 2
     fi
-    tell_gave_up; if install_gave_up; then install_failed; elif [ "$(get pc_service)" = down ]; then mend_service; fi
+    tell_gave_up; tell_phone_install
+    if install_gave_up pc; then install_failed; elif [ "$(get pc_service)" = down ]; then mend_service; fi
     if [ "$MODE" = --install-pending ] && ! owed; then break; fi  # there was only something to tell
     if stopped; then break; fi
     if [ "$MODE" != --install-pending ] || build_owed; then release_once; fi
