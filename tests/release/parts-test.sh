@@ -167,6 +167,13 @@ cp "$W/state_then" "$STATE"; : > "$CALLS"; install_waiting; check 'the fourth is
 reset; put pc_pending 1; put pc_installs 3; check 'the third install was cut off by a restart: something to tell' '[ "$(does)" = yes ]'
 install_failed; check 'Filip is told' '[ "$(calls "Do tell")" = 1 ] && [ "$(does)" = no ]'
 
+# The service is gone, a good build waits to bring it back, and a new commit comes in
+reset; touch "$W/build_fails"; put pc_pending 1; put pc_installs 1; put pc_service down; put app_pc x; MODE=full; release_once
+check 'the good build goes in before the new one is made, so a new one that fails costs nothing' '[ "$(calls "^install pc")" = 1 ] && [ "$(grep -m1 "^install pc\|^build pc" "$CALLS")" = "install pc" ] && [ "$(get pc_service)" = ok ]'
+reset; put pc_pending 1; put app_pc x; MODE=full; release_once; check 'the service runs: an older build is not installed first' '[ "$(calls "^install pc")" = 0 ] && [ "$(calls "^build pc")" = 1 ]'
+reset; put pc_pending 1; put pc_service down; put app_pc x; BUSY='session: pid 1\nchecked'; MODE=full; release_once
+check 'RustDesk in use: not installed first, and the wait of that build ends with it' '[ "$(calls "^install pc")" = 0 ] && [ -z "$PC_WAITS" ]'
+
 # The phone refuses the install: no room, another signature
 reset; echo serial > "$W/phone_is_here"; put phone_vc 2; put phone_pending 1; install_waiting >> "$CALLS"; install_waiting >> "$CALLS"
 check 'the phone refuses it twice: tried again, not told yet' '[ "$(does)" = yes ] && [ "$(calls "Do tell")" = 0 ]'

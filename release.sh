@@ -301,6 +301,8 @@ release_once() {
   say "changed: rust=$rust pc_app=$app_pc phone_app=$app_phone (rust $rfp, app $afp)"
   if [ $rust = 1 ] || [ $app_pc = 1 ] || [ "$(get pc_build)" = failed ]; then
     if [ "$(num pc_tries)" -ge 2 ]; then RESULT_PC="build FAILED twice, waits for the next commit"; else
+      # While the service is missing, the older build that waits to bring it back goes in first: the new one may fail.
+      if [ "$(get pc_service)" = down ] && install_pc_due; then install_pc; PC_WAITS=; fi
       # Stays like this when the build is cut off. An older build that waited is gone too: the folder can now
       # hold half of the new build and half of the old.
       put pc_pending 0; put pc_build failed; put pc_tries $(($(num pc_tries) + 1))

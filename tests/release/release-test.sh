@@ -206,6 +206,12 @@ check 'an install that left the PC without the service: three tries, then not on
 rm "$S/install_fails"; sed -i "s/^pc_install_at=.*/pc_install_at=$(date -d '6 hours ago' +%s)/" "$S/repo/.git/release-state"; run --install-pending
 check 'an install that left the PC without the service goes on until it is repaired, told once' 'on_pc "dart3 rust1" && [ "$(st pc_service)" = ok ] && [ "$(calls "Do tell")" = 1 ]'
 
+sandbox repair
+touch "$S/install_fails"; echo missing > "$S/service"; commit flutter/lib/main.dart dart2; run
+rm "$S/install_fails"; touch "$S/flutter_fails"; commit flutter/lib/main.dart dart3; : > "$S/calls"; run; run --install-pending
+check 'the service is missing and the next commit does not build: the good build that waited brings it back' 'on_pc "dart2 rust1" && [ "$(st pc_service)" = ok ] && [ "$(calls "install pc")" = 1 ]'
+check '(the result is about the new one)' 'st last_result | grep -q "pc=build FAILED"'
+
 sandbox phonefull
 touch "$S/phone_full"; commit flutter/lib/main.dart dart2; run; for i in 1 2 3 4; do run --install-pending; done
 check 'a phone that refuses the install gets it 3 times, and Filip is told once' '[ "$(calls "install phone")" = 3 ] && [ "$(calls "Do tell")" = 1 ]'
