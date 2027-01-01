@@ -128,4 +128,21 @@ reset; touch "$W/build_fails"; put app_pc x; release_once; check 'a build fails 
 release_once; check 'twice: told' '[ "$(calls "Do tell")" = 1 ] && last "Do tell" | grep -q "RustDesk on the PC could not"'
 release_once; check 'not built a third time' '[ "$(calls "^build pc")" = 2 ] && [ "$(calls "Do tell")" = 1 ]'
 
+# The PC install fails
+reset; touch "$W/install_fails"; put pc_pending 1; install_pc; check 'an install fails: tried again, not told yet' '[ "$(does)" = yes ] && [ "$(calls "Do tell")" = 0 ]'
+install_pc; install_pc; check 'the third time Filip is told' '[ "$(calls "Do tell")" = 1 ] && last "Do tell" | grep -q "PC could not be updated, tried 3 times. Its service is running."'
+check 'and it stops' '[ "$(does)" = no ]'; install_waiting 2>/dev/null; check '(no fourth install)' '[ "$(calls "^install pc")" = 3 ]'
+check 'the result says so' 'idle pc | grep -q "install FAILED 3 times"'
+put pc_installs 2; install_pc; check 'one more failure of the same build is not told again' '[ "$(calls "Do tell")" = 1 ]'
+put app_pc x; MODE=full; release_once; check 'a new build starts from the beginning' '[ "$(get pc_installs)" = 0 ] && [ "$(get pc_install_told)" = 0 ] && [ "$(does)" = yes ]'
+rm "$W/install_fails"; install_pc; check 'an install that works ends it' '[ "$(get pc_pending)" = 0 ] && [ "$(get pc_installs)" = 0 ] && [ "$(does)" = no ]'
+reset; touch "$W/install_fails"; SERVICE=Stopped; put pc_pending 1; install_pc
+check 'the service does not run after it: Filip is told at once' '[ "$(calls "Do tell")" = 1 ] && last "Do tell" | grep -q "service is not running (Stopped)"'
+install_pc; install_pc; check 'once per build' '[ "$(calls "Do tell")" = 1 ]'
+check 'the install was given up, the service was not' '[ "$(does)" = yes ]'; mend_service; check '(still not running)' '[ "$(does)" = yes ]'
+SERVICE=Running; mend_service; check 'it runs again: quiet' '[ "$(does)" = no ]'
+reset; SERVICE=; touch "$W/install_fails"; put pc_pending 1; install_pc; check 'no answer about the service is not "running"' 'last "Do tell" | grep -q "not running (no answer)"'
+reset; put pc_pending 1; put pc_installs 3; check 'the third install was cut off by a restart: something to tell' '[ "$(does)" = yes ]'
+install_failed; check 'Filip is told' '[ "$(calls "Do tell")" = 1 ] && [ "$(does)" = no ]'
+
 echo; [ $BAD = 0 ] && echo "all passed" || { echo "$BAD FAILED"; exit 1; }

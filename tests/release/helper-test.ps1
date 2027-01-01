@@ -1,4 +1,4 @@
-# Tests release-helper.ps1 -Do busy with made-up programs and links. Reads nothing real, changes nothing.
+# Tests release-helper.ps1 -Do busy and -Do service with made-up programs, links and a made-up service. Reads nothing real, changes nothing.
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tests/release/helper-test.ps1 [-Helper <path>]
 param([string]$Helper = (Join-Path $PSScriptRoot '..\..\release-helper.ps1'))
 $global:P = @(); $global:T = @(); $global:U = @(); $global:Fails = ''
@@ -50,6 +50,22 @@ $global:P = (Prog 10 1 'rustdesk.exe' '"C:\Program Files\RustDesk\RustDesk.exe" 
 $global:U = $restUdp;                                                    Check 'at rest, seen by an administrator' free
 $global:U = $restUdp + (Udp 11 '192.168.0.3' 63740);                     Check 'connected over UDP, seen by an administrator' busy
 $global:P = @(); $global:U = @();                                        Check 'RustDesk not running' free
+
+# -Do service: starts a service that stands still, and says how it is after that
+$global:Started = 0; $global:StartWorks = $true
+function Get-Service { if ($global:Svc) { [pscustomobject]@{ Status = $global:Svc } } }
+function Start-Process { $global:Started++; if ($global:StartWorks) { $global:Svc = 'Running' } else { throw 'no memory' } }
+function Start-Sleep { }
+function Service($what, $before, $want, $starts) {
+  $global:Svc = $before; $global:Started = 0
+  $last = @(& $Helper -Do service)[-1]
+  if ($last -ne $want -or $global:Started -ne $starts) { $script:bad++; "FAIL $what (want $want with $starts starts, got $last with $global:Started)" } else { "ok   $what" }
+}
+Service 'the service runs: nothing is started' 'Running' 'Running' 0
+Service 'the service stands still: started' 'Stopped' 'Running' 1
+$global:StartWorks = $false
+Service 'it cannot be started: says so' 'Stopped' 'Stopped' 1
+Service 'there is no service any more' $null 'missing' 0
 
 $odd = @([IO.File]::ReadAllBytes((Resolve-Path $Helper)) | Where-Object { ($_ -lt 32 -and $_ -notin 9, 10, 13) -or $_ -gt 126 })
 if ($odd) { $bad++; "FAIL the helper holds characters nobody sees: $($odd -join ',')" } else { 'ok   no hidden characters in the helper' }

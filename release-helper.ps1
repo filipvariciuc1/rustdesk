@@ -1,7 +1,9 @@
 # release-helper.ps1, used by release.sh. ASCII only.
 #   -Do busy  : prints one line per reason the PC RustDesk is in use, then "checked". Only "checked" =
 #               safe to reinstall. "unknown: ..." without "checked" = Windows gave no answer: do not install.
-#   -Do tell -Text <words> : a Windows notification (a build failed twice)
+#   -Do service : after a failed install. Starts the RustDesk service if it stands still (it is the way in from outside);
+#               the last line is how it is then: Running, Stopped, ... or missing
+#   -Do tell -Text <words> : a Windows notification (up to 255 characters)
 #   -Do setup : (re)creates the scheduled tasks RustDeskPowerRelease (every 15 min, installs pending
 #               builds) and RustDeskPowerReleaseNow (on demand, run by the post-commit hook)
 param([string]$Do = 'busy', [string]$Text = '')
@@ -38,6 +40,15 @@ if ($Do -eq 'busy') {
     Where-Object { $ids -contains [int]$_.ParentProcessId -and $_.Name -ne 'rustdesk.exe' -and $_.CommandLine -notlike '*Get-CimInstance*' } |
     ForEach-Object { 'tab program: {0} (pid {1})' -f $_.Name, $_.ProcessId }
   'checked'
+  exit 0
+}
+if ($Do -eq 'service') {
+  $state = { [string](Get-Service RustDesk -EA SilentlyContinue).Status }
+  if ((& $state) -eq 'Stopped') {  # as administrator, the same way install.ps1 does it
+    try { Start-Process sc.exe -ArgumentList 'start RustDesk' -Verb RunAs -WindowStyle Hidden -Wait } catch { "could not start it: $_" }
+  }
+  foreach ($i in 1..10) { if ((& $state) -in 'Running', '') { break }; Start-Sleep 2 }
+  $now = & $state; if ($now) { $now } else { 'missing' }
   exit 0
 }
 if ($Do -eq 'tell') {

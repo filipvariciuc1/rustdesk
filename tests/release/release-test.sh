@@ -40,7 +40,11 @@ EOF
 #!/bin/bash
 R=$S/repo/flutter/build/windows/x64/runner/Release
 case "$*" in
-  *install.ps1*) echo "install pc" >> "$S/calls"; echo "$(cat "$R/data/app.so") $(cat "$R/librustdesk.dll")" > "$S/on_pc"
+  *'-Do tell'*) echo "ps $*" >> "$S/calls";;
+  *'-Do service'*) echo Running;;
+  *install.ps1*) echo "install pc" >> "$S/calls"
+    [ -f "$S/install_fails" ] && { echo 'service install did not finish in 180 s'; exit 1; }
+    echo "$(cat "$R/data/app.so") $(cat "$R/librustdesk.dll")" > "$S/on_pc"
     [ -f "$S/during_install" ] && { mv "$S/during_install" "$S/during.now"; bash "$S/during.now"; }
     echo 'installed: app.so match=True'; echo 'service: Running';;
   *'-Do busy'*) cat "$S/busy";;
@@ -184,6 +188,12 @@ rm -f "$S"/log/*; run --install-pending; check 'then it is quiet' '[ -z "$(ls "$
 sed -i "s/^wait_since=.*/wait_since=$(date -d '25 hours ago' +%s)/" "$S/repo/.git/release-state"; run --install-pending; run --install-pending
 check 'after a day Filip is told, once' '[ "$(calls "Do tell.*flutter/note.txt")" = 1 ]'
 rm "$S/repo/flutter/note.txt"; run --install-pending; check 'the file is gone: it is released' 'on_pc "dart2 rust1" && [ "$(st wait_since)" = 0 ]'
+
+sandbox install  # F5
+touch "$S/install_fails"; commit flutter/lib/main.dart dart2; run; for i in 1 2 3 4; do run --install-pending; done
+check 'an install that keeps failing is tried 3 times, and Filip is told once' '[ "$(calls "install pc")" = 3 ] && [ "$(calls "Do tell")" = 1 ]'
+check 'and the result says so' 'st last_result | grep -q "pc=install FAILED"'
+rm "$S/install_fails"; commit docs/notes.md more; run; check 'the next commit tries it again' 'on_pc "dart2 rust1"'
 
 sandbox hooks  # R6
 run --setup; G="git -C $S/repo"
