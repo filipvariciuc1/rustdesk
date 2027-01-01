@@ -143,15 +143,23 @@ install_pc; install_pc; check 'once per build' '[ "$(calls "Do tell")" = 1 ]'
 check 'the install was given up, the service was not' '[ "$(does)" = yes ]'; mend_service; check '(still not running)' '[ "$(does)" = yes ]'
 SERVICE=Running; mend_service; check 'it runs again: quiet' '[ "$(does)" = no ]'
 reset; SERVICE=; touch "$W/install_fails"; put pc_pending 1; install_pc; check 'no answer about the service is not "running"' 'last "Do tell" | grep -q "not running (no answer)"'
-# A service that is gone cannot be started: only an install brings it back, so the limit of three does not hold then
-reset; SERVICE=missing; touch "$W/install_fails"; put pc_pending 1; for i in 1 2 3 4; do install_waiting; done
-check 'the service is gone: the install is tried again, also a fourth time' '[ "$(calls "^install pc")" = 4 ] && [ "$(does)" = yes ]'
+# A service that is gone cannot be started: only an install brings it back, so the limit of three does not hold then.
+# Every try closes RustDesk, so from the fourth on there are six hours between two.
+later() { put pc_install_at $(($(num pc_install_at) - $1 * 3600)); }  # as if the last try was so many hours earlier
+reset; SERVICE=missing; touch "$W/install_fails"; put pc_pending 1; for i in 1 2 3 4 5; do install_waiting; done
+check 'the service is gone: three installs, then a pause, and the service is still looked at' '[ "$(calls "^install pc")" = 3 ] && [ "$(does)" = yes ]'
+check 'and the result says so' 'idle pc | grep -q "install FAILED 3 times.*6 hours"'
+later 5; install_waiting; check 'after five hours: still none' '[ "$(calls "^install pc")" = 3 ]'
+later 1; install_waiting; install_waiting; check 'after six hours: one more, and only one' '[ "$(calls "^install pc")" = 4 ]'
 check 'Filip is told once' '[ "$(calls "Do tell")" = 1 ] && last "Do tell" | grep -q "not running (missing)"'
-rm "$W/install_fails"; SERVICE=Running; install_waiting
+rm "$W/install_fails"; SERVICE=Running; later 6; install_waiting
 check 'what made it fail is over: the install repairs it' '[ "$(calls "^install pc")" = 5 ] && [ "$(get pc_service)" = ok ] && [ "$(does)" = no ]'
 reset; put pc_pending 1; put pc_installs 2; put pc_install_told 1; put pc_service ok; install_pc; cp "$W/state_then" "$STATE"; SERVICE=missing
 check 'the last install was cut off by a restart, Filip knew already: the service is looked at' '[ "$(does)" = yes ]'
 mend_service; : > "$CALLS"; install_waiting; check 'it is gone: installed again' '[ "$(calls "^install pc")" = 1 ]'
+reset; SERVICE=missing; put pc_pending 1; put pc_installs 2; put pc_install_at "$(date +%s)"; install_pc; cp "$W/state_then" "$STATE"; : > "$CALLS"; install_waiting
+check 'the second try failed a moment ago and the third was cut off: no pause before the next' '[ "$(calls "^install pc")" = 1 ]'
+cp "$W/state_then" "$STATE"; : > "$CALLS"; install_waiting; check 'the fourth is cut off too, as when the install takes the PC down: pause' '[ "$(calls "^install pc")" = 0 ]'
 reset; put pc_pending 1; put pc_installs 3; check 'the third install was cut off by a restart: something to tell' '[ "$(does)" = yes ]'
 install_failed; check 'Filip is told' '[ "$(calls "Do tell")" = 1 ] && [ "$(does)" = no ]'
 

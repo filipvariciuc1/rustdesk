@@ -10,8 +10,8 @@
 # Never ships unfinished edits of another session: while files are edited and not committed, it waits.
 # Never builds or installs while the folder is on another branch, or half way through a merge, rebase or cherry-pick.
 # A build that fails, or is cut off, is tried once more by the 15-min task and never installed. A PC install that fails is
-# tried three times in all, and without end while it leaves the PC without its service. A phone install that fails is
-# tried three times. What is given up, or has waited for a day, Filip is told once (a Windows notification).
+# tried three times in all, and then every six hours while it leaves the PC without its service. A phone install that
+# fails is tried three times. What is given up, or has waited for a day, Filip is told once (a Windows notification).
 # Tests: tests/release/ (nothing real is built or installed).
 # Log: C:/Users/Filip/.claude/logs-safe-to-delete/rustdesk-power/release/<UTC time>.log (latest.txt names it)
 set -u
@@ -30,8 +30,8 @@ RUST_PATHS="src libs Cargo.toml Cargo.lock build.rs"
 # The state file. For pc and phone: *_pending=1 a good build waits to be installed, *_build=ok|failed the last build
 # (failed = also cut off half way), *_tries builds of this commit so far,
 # *_told=1 Filip knows that it was given up. pc_sig, rust_sig = the files that were built.
-# pc_installs = tries to install the PC build that waits, pc_install_told=1 Filip knows,
-# pc_service=down the service did not run after one, or nobody has looked yet.
+# pc_installs = tries to install the PC build that waits, pc_install_at = when the last one failed, pc_install_told=1 Filip
+# knows, pc_service=down the service did not run after one, or nobody has looked yet.
 # phone_installs, phone_install_told = the same for the phone, but only tries that failed.
 # wait_clean=1 a build is put off. wait_since, wait_told = since when nothing can go out (0 = not now), and if Filip knows.
 # pc_wait_since, pc_wait_told = the same for a PC install that waits because RustDesk looks in use.
@@ -78,8 +78,12 @@ undo_cut_off() {
   say "a phone build left its edits: $(bash "$P/android/build-phone.sh" --undo 2>&1 | tail -1)"
 }
 build_owed() { retry pc || retry phone || [ "$(get wait_clean)" = 1 ]; }
-# No limit while the service does not run: a service that is gone cannot be started, only an install brings it back.
-install_pc_due() { [ "$(get pc_pending)" = 1 ] && { [ "$(num pc_installs)" -lt 3 ] || [ "$(get pc_service)" = down ]; }; }
+# The limit of three does not hold while the service does not run: a service that is gone cannot be started, only an install
+# brings it back. But every try closes RustDesk, and some causes stay ("Stop service" in its settings): one every six hours.
+install_pc_due() {
+  [ "$(get pc_pending)" = 1 ] || return 1
+  [ "$(num pc_installs)" -lt 3 ] || { [ "$(get pc_service)" = down ] && [ $(($(date +%s) - $(num pc_install_at))) -ge 21600 ]; }
+}
 install_phone_due() { [ "$(get phone_pending)" = 1 ] && [ "$(num phone_installs)" -lt 3 ]; }
 install_gave_up() { [ "$(get "$1_pending")" = 1 ] && [ "$(num "$1_installs")" -ge 3 ] && [ "$(get "$1_install_told")" != 1 ]; }  # $1 = pc or phone
 installs() { install_pc_due || install_phone_due; }
@@ -174,7 +178,7 @@ build_phone() {
 }
 
 install_pc() {
-  local want why; want=$(get pc_sig); why=$(off_branch)
+  local want why n; want=$(get pc_sig); why=$(off_branch)
   if [ -n "$why" ]; then say "PC install WAITS ($why)"; return 2; fi
   if [ -n "$want" ] && [ "$(pc_sig)" != "$want" ]; then
     say "PC: the Release folder no longer holds the build that was waiting (built by hand since?): not installing it, building again"
@@ -189,12 +193,13 @@ install_pc() {
     wait_tell pc_ "RustDesk on the PC looks in use ($(echo "$why" | head -1 | cut -c1-75)); if it is not, restart the PC"; return 2
   fi
   # An install that is cut off counts too, and may have taken the service along: the next run looks at it.
-  put pc_installs $(($(num pc_installs) + 1)); put pc_service down
-  say "PC: install.ps1 -Force (try $(num pc_installs))"
+  # One of the first three that is cut off goes again at once, a later one not: the install itself may take the PC down.
+  n=$(($(num pc_installs) + 1)); put pc_installs $n; put pc_service down; put pc_install_at $((n > 3 ? $(date +%s) : 0))
+  say "PC: install.ps1 -Force (try $n)"
   local out; out=$(powershell.exe -NoProfile -ExecutionPolicy Bypass -File 'C:\dev\tools\rustdesk-power-app\install.ps1' -Force 2>&1 | tr -d '\r')
   echo "$out" | tail -15
   if echo "$out" | grep -q 'match=True' && echo "$out" | grep -q 'service: Running'; then put pc_pending 0; put pc_installs 0; put pc_service ok; say "PC install OK"; return 0; fi
-  say "FAIL PC install"; install_failed; return 1
+  say "FAIL PC install"; put pc_install_at "$(date +%s)"; install_failed; return 1
 }
 # The service is the way into this PC from outside. Starts it when it stands still; the 15-min task does that again and
 # again while it does not run, also when the install itself was given up.
@@ -202,7 +207,7 @@ mend_service() {
   SVC=$(ps1 -Do service | tail -1); SVC=${SVC:-no answer}; say "service: $SVC"
   if [ "$SVC" = Running ]; then put pc_service ok; else put pc_service down; fi
 }
-# Every try closes RustDesk, so there are three while the service runs. Filip is told once per build: at once when it does
+# There are three tries while the service runs. Filip is told once per build: at once when it does
 # not run, else when the last try failed.
 install_failed() { mend_service; tell_pc_install; }
 tell_pc_install() {
@@ -324,7 +329,8 @@ install_waiting() {
 # The result of a half for which this run did nothing.
 idle() {
   if [ "$(get "$1_build")" = failed ]; then echo "build FAILED, waits for the next commit"
-  elif [ "$(get "$1_pending")" = 1 ]; then echo "install FAILED 3 times, waits for the next commit"
+  elif [ "$(get "$1_pending")" = 1 ]; then
+    if [ "$1" = pc ] && [ "$(get pc_service)" = down ]; then echo "install FAILED 3 times or more, tried every 6 hours"; else echo "install FAILED 3 times, waits for the next commit"; fi
   else echo "up to date"; fi
 }
 
