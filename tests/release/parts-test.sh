@@ -5,7 +5,7 @@
 ROOT=$(cygpath -m "$(cd "$(dirname "$0")/../.." && pwd)"); SRC=$(cygpath -m "${1:-$ROOT/release.sh}"); BAD=0
 W=$(cygpath -m "$(mktemp -d)"); trap 'cd /; rm -rf "$W"' EXIT
 P=$W/repo; G=$P/.git; STATE=$G/release-state; RERUN=$G/release.rerun; CALLS=$W/calls; MODE=--install-pending
-REL=$P/flutter/build/windows/x64/runner/Release; DLL=$P/target/release/librustdesk.dll; APK=$W/apk; ADB=$W/no-adb; PKG=none; TS=now
+REL=$P/flutter/build/windows/x64/runner/Release; PROG=$W/program; DLL=$P/target/release/librustdesk.dll; APK=$W/apk; ADB=$W/no-adb; PKG=none; TS=now
 RUST_PATHS="src libs Cargo.toml Cargo.lock build.rs"
 take() {  # a function of release.sh by its name; the real folder is not in it
   eval "$(awk -v f="$1() {" 'index($0, f) == 1 { on = 1; print; if (/}$/) exit; next } on { print; if ($0 == "}") exit }' "$SRC" | sed 's#C:\\dev\\#X:\\#g; s#C:/dev/#X:/#g')"
@@ -23,7 +23,9 @@ SERVICE=Running
 ps1() { echo "ps1 $*" >> "$CALLS"; case "$*" in *'Do tell'*) if [ -f "$W/tell_fails" ]; then echo 'not shown: locked'; else echo told; fi;; *busy*) printf "%b" "$BUSY";; *service*) echo "$SERVICE";; esac; }
 powershell.exe() {
   echo "install pc" >> "$CALLS"; cp "$STATE" "$W/state_then"  # what a restart in the middle of the install leaves
-  if [ -f "$W/install_fails" ]; then echo 'service install did not finish in 180 s'; else echo 'app.so match=True'; echo 'service: Running'; fi
+  if [ -f "$W/install_fails" ]; then echo 'service install did not finish in 180 s'; return; fi
+  mkdir -p "$PROG/data"; cp "$REL/data/app.so" "$PROG/data/"; cp "$REL/librustdesk.dll" "$REL/rustdesk.exe" "$PROG/"; [ ! -f "$W/copy_fails" ] || echo old > "$PROG/librustdesk.dll"
+  echo 'app.so match=True'; echo 'service: Running'
 }
 build_pc() {
   echo "build pc" >> "$CALLS"; mkdir -p "$REL/data" "$(dirname "$DLL")"; cp flutter/lib/main.dart "$REL/data/app.so"
@@ -137,6 +139,9 @@ check 'the result says so' 'idle pc | grep -q "install FAILED 3 times"'
 put pc_installs 2; install_pc; check 'one more failure of the same build is not told again' '[ "$(calls "Do tell")" = 1 ]'
 put app_pc x; MODE=full; release_once; check 'a new build starts from the beginning' '[ "$(get pc_installs)" = 0 ] && [ "$(get pc_install_told)" = 0 ] && [ "$(does)" = yes ]'
 rm "$W/install_fails"; install_pc; check 'an install that works ends it' '[ "$(get pc_pending)" = 0 ] && [ "$(get pc_installs)" = 0 ] && [ "$(does)" = no ]'
+reset; touch "$W/copy_fails"; put pc_pending 1; install_pc
+check 'the Rust dll was in use and is still the old one: that is no good install, whatever install.ps1 says' '[ "$(get pc_pending)" = 1 ] && [ "$(get pc_installs)" = 1 ] && last "^say" | grep -q Running'
+rm "$W/copy_fails"; install_pc; check 'all three files are there: it is one' '[ "$(get pc_pending)" = 0 ]'
 reset; touch "$W/install_fails"; SERVICE=Stopped; put pc_pending 1; install_pc
 check 'the service does not run after it: Filip is told at once' '[ "$(calls "Do tell")" = 1 ] && last "Do tell" | grep -q "service is not running (Stopped)"'
 install_pc; install_pc; check 'once per build' '[ "$(calls "Do tell")" = 1 ]'

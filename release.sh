@@ -22,6 +22,7 @@ LOGDIR=C:/Users/Filip/.claude/logs-safe-to-delete/rustdesk-power/release
 STATE=$G/release-state; LOCK=$G/release.lock; RERUN=$G/release.rerun
 REL=$P/flutter/build/windows/x64/runner/Release
 DLL=$P/target/release/librustdesk.dll
+PROG='C:/Program Files/RustDesk'
 APK=$P/flutter/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
 PKG=church.maranatharo.rustdesk
 HELPER='C:\dev\rustdesk-power\release-helper.ps1'
@@ -139,7 +140,7 @@ fp_app() { { git rev-parse HEAD:flutter HEAD:android
                git ls-files -o --exclude-standard -z flutter/lib android | xargs -0 -r sha1sum
              fi; } | sha1sum | cut -c1-12; }
 sig() { cat "$@" 2>/dev/null | sha1sum | cut -c1-12; }
-pc_sig() { sig "$REL/data/app.so" "$REL/librustdesk.dll" "$REL/rustdesk.exe"; }
+pc_sig() { local d=${1:-$REL}; sig "$d/data/app.so" "$d/librustdesk.dll" "$d/rustdesk.exe"; }  # $1 = folder, default: the build
 mtime() { stat -c %Y "$1" 2>/dev/null || echo 0; }
 
 # Phone: LAN first; the relay only when the phone is on Wi-Fi (the 32 MB APK eats mobile data otherwise).
@@ -201,8 +202,10 @@ install_pc() {
   say "PC: install.ps1 -Force (try $n)"
   local out; out=$(powershell.exe -NoProfile -ExecutionPolicy Bypass -File 'C:\dev\tools\rustdesk-power-app\install.ps1' -Force 2>&1 | tr -d '\r')
   echo "$out" | tail -15
-  if echo "$out" | grep -q 'match=True' && echo "$out" | grep -q 'service: Running'; then put pc_pending 0; put pc_installs 0; put pc_service ok; say "PC install OK"; return 0; fi
-  say "FAIL PC install"; put pc_install_at "$(date +%s)"; install_failed; return 1
+  # install.ps1 looks at the time of app.so only, and that stays the same when only Rust changed.
+  why=; [ "$(pc_sig "$PROG")" = "${want:-$(pc_sig)}" ] || why=" (not all files that were built are in $PROG)"
+  if [ -z "$why" ] && echo "$out" | grep -q 'match=True' && echo "$out" | grep -q 'service: Running'; then put pc_pending 0; put pc_installs 0; put pc_service ok; say "PC install OK"; return 0; fi
+  say "FAIL PC install$why"; put pc_install_at "$(date +%s)"; install_failed; return 1
 }
 # The service is the way into this PC from outside. Starts it when it stands still; the 15-min task does that again and
 # again while it does not run, also when the install itself was given up.

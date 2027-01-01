@@ -21,8 +21,8 @@ sandbox() {  # a new repo with one commit, everything built and installed
   export S
   sed -e "s#C:/dev/rustdesk-power#$S/repo#g; s#C:/Users/Filip/.claude/logs-safe-to-delete/rustdesk-power/release#$S/log#g" \
       -e "s#C:/Users/Filip/AppData/.*/adb.exe#$S/bin/adb#; s#/c/Users/Filip/.cargo/bin#$(cygpath -u "$S")/bin#; s#/c/dev/tools/flutter-rustdesk/bin#$(cygpath -u "$S")/bin#" \
-      -e 's#C:\\dev\\#X:\\#g' "$SRC" > "$S/release.sh"
-  if grep -v '^#' "$S/release.sh" | grep -n 'C:/dev\|/c/dev\|C:\\\|/c/Users\|C:/Users/Filip/\.c\|AppData/Local/Mic'; then echo "a real path is left: stopping"; exit 9; fi
+      -e 's#C:\\dev\\#X:\\#g' -e "s#C:/Program Files/RustDesk#$S/pc#" "$SRC" > "$S/release.sh"
+  if grep -v '^#' "$S/release.sh" | grep -n 'C:/dev\|C:/Program\|/c/dev\|C:\\\|/c/Users\|C:/Users/Filip/\.c\|AppData/Local/Mic'; then echo "a real path is left: stopping"; exit 9; fi
   stub flutter <<'EOF'
 #!/bin/bash
 echo "flutter $*" >> "$S/calls"; R=$S/repo/flutter/build/windows/x64/runner/Release; mkdir -p "$R/data"
@@ -44,7 +44,8 @@ case "$*" in
   *'-Do service'*) cat "$S/service" 2>/dev/null || echo Running;;
   *install.ps1*) echo "install pc" >> "$S/calls"
     [ -f "$S/install_fails" ] && { echo 'service install did not finish in 180 s'; exit 1; }
-    echo "$(cat "$R/data/app.so") $(cat "$R/librustdesk.dll")" > "$S/on_pc"; rm -f "$S/service"  # an install makes the service again
+    mkdir -p "$S/pc/data"; cp "$R/data/app.so" "$S/pc/data/"; cp "$R/rustdesk.exe" "$S/pc/"; [ -f "$S/dll_in_use" ] || cp "$R/librustdesk.dll" "$S/pc/"
+    echo "$(cat "$S/pc/data/app.so") $(cat "$S/pc/librustdesk.dll")" > "$S/on_pc"; rm -f "$S/service"  # an install makes the service again
     [ -f "$S/during_install" ] && { mv "$S/during_install" "$S/during.now"; bash "$S/during.now"; }
     echo 'installed: app.so match=True'; echo 'service: Running';;
   *'-Do busy'*) cat "$S/busy";;
@@ -209,6 +210,11 @@ touch "$S/install_fails"; echo missing > "$S/service"; commit flutter/lib/main.d
 check 'an install that left the PC without the service: three tries, then not one every 15 minutes' '[ "$(calls "install pc")" = 3 ] && [ "$(st pc_service)" = down ]'
 rm "$S/install_fails"; sed -i "s/^pc_install_at=.*/pc_install_at=$(date -d '6 hours ago' +%s)/" "$S/repo/.git/release-state"; run --install-pending
 check 'an install that left the PC without the service goes on until it is repaired, told once' 'on_pc "dart3 rust1" && [ "$(st pc_service)" = ok ] && [ "$(calls "Do tell")" = 1 ]'
+
+sandbox halfcopy
+touch "$S/dll_in_use"; commit src/lib.rs rust2; run
+check 'only Rust changed and its dll could not be copied: that is not called installed' 'on_pc "dart1 rust1" && st last_result | grep -q "pc=install FAILED"'
+rm "$S/dll_in_use"; run --install-pending; check 'the next try copies it' 'on_pc "dart1 rust2" && st last_result | grep -q "pc=installed"'
 
 sandbox repair
 touch "$S/install_fails"; echo missing > "$S/service"; commit flutter/lib/main.dart dart2; run
