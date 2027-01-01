@@ -40,7 +40,7 @@ EOF
 #!/bin/bash
 R=$S/repo/flutter/build/windows/x64/runner/Release
 case "$*" in
-  *'-Do tell'*) echo "ps $*" >> "$S/calls";;
+  *'-Do tell'*) echo "ps $*" >> "$S/calls"; [ -f "$S/tell_fails" ] || echo told;;
   *'-Do service'*) cat "$S/service" 2>/dev/null || echo Running;;
   *install.ps1*) echo "install pc" >> "$S/calls"
     [ -f "$S/install_fails" ] && { echo 'service install did not finish in 180 s'; exit 1; }
@@ -205,6 +205,16 @@ sandbox phonefull
 touch "$S/phone_full"; commit flutter/lib/main.dart dart2; run; for i in 1 2 3 4; do run --install-pending; done
 check 'a phone that refuses the install gets it 3 times, and Filip is told once' '[ "$(calls "install phone")" = 3 ] && [ "$(calls "Do tell")" = 1 ]'
 rm "$S/phone_full"; commit docs/notes.md more; run; check 'the next commit tries it again' 'on_phone dart2'
+
+sandbox untold
+touch "$S/install_fails" "$S/tell_fails"; echo Stopped > "$S/service"; commit flutter/lib/main.dart dart2; run; echo 'session: pid 1' > "$S/busy"
+: > "$S/calls"; rm "$S/tell_fails"; run --install-pending; run --install-pending
+check 'the message about the service could not be shown: the next run shows it, also while the install waits' '[ "$(calls "Do tell.*not running")" = 1 ] && [ "$(calls "install pc")" = 0 ]'
+
+sandbox cutinstall
+echo 'echo missing > "$S/service"; echo old > "$S/on_pc"; kill -9 $(cat "$S/runpid"); sleep 1' > "$S/during_install"; commit flutter/lib/main.dart dart2; run; sleep 2
+check '(the install was cut off and took the service along)' 'on_pc old && [ "$(st pc_service)" = down ]'
+run --install-pending; check 'the next run repairs it, and has nothing to tell' 'on_pc "dart2 rust1" && [ "$(st pc_service)" = ok ] && [ "$(calls "Do tell")" = 0 ]'
 
 sandbox hooks  # R6
 run --setup; G="git -C $S/repo"

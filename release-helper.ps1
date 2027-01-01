@@ -4,7 +4,7 @@
 #   -Do service : after a failed install. Starts the RustDesk service if it stands still (it is the way in from outside);
 #               the last line is how it is then: Running, Stopped, ... or missing
 #               (missing = nothing to start: release.sh installs again)
-#   -Do tell -Text <words> : a Windows notification (up to 255 characters)
+#   -Do tell -Text <words> : a Windows notification (up to 255 characters). Prints "told" after it, and only then
 #   -Do setup : (re)creates the scheduled tasks RustDeskPowerRelease (every 15 min, installs pending
 #               builds) and RustDeskPowerReleaseNow (on demand, run by the post-commit hook)
 param([string]$Do = 'busy', [string]$Text = '')
@@ -53,11 +53,12 @@ if ($Do -eq 'service') {
   exit 0
 }
 if ($Do -eq 'tell') {
+  $ErrorActionPreference = 'Stop'  # whatever goes wrong here: no "told"
   Add-Type -AssemblyName System.Windows.Forms, System.Drawing
   $n = New-Object System.Windows.Forms.NotifyIcon
   $n.Icon = [System.Drawing.SystemIcons]::Warning; $n.Visible = $true
   $n.ShowBalloonTip(10000, 'RustDesk Power', $Text, [System.Windows.Forms.ToolTipIcon]::Warning)
-  Start-Sleep 10; $n.Dispose(); exit 0
+  Start-Sleep 10; $n.Dispose(); 'told'; exit 0
 }
 if ($Do -eq 'setup') {
   $bash = 'C:\Program Files\Git\bin\bash.exe'

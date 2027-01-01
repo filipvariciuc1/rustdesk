@@ -39,7 +39,11 @@ num() { local n; n=$(get "$1"); echo "${n:-0}"; }
 put() { touch "$STATE"; grep -v "^$1=" "$STATE" > "$STATE.tmp"; echo "$1=$2" >> "$STATE.tmp"; mv "$STATE.tmp" "$STATE"; }
 say() { echo "[$(date +%T)] $*"; }
 ps1() { powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$HELPER" "$@" | tr -d '\r'; }
-tell() { say "told Filip: $1"; ps1 -Do tell -Text "$1" || true; }
+# Yes only when it was shown. Nobody may write down that he knows before that: what he does not know, the next run tells.
+tell() {
+  if ps1 -Do tell -Text "$1" | grep -x told > /dev/null; then say "told Filip: $1"; return 0; fi
+  say "could NOT tell Filip, the next run tries again: $1"; return 1
+}
 
 write_hook() {  # $1 = hook, $2 = extra line
   printf '#!/bin/sh\n# rustdesk-power: release every commit on power-buttons to the PC and phone (release.sh --setup wrote this)\n%s[ "$(git rev-parse --abbrev-ref HEAD)" = power-buttons ] || exit 0\nMSYS_NO_PATHCONV=1 schtasks.exe /run /tn RustDeskPowerReleaseNow >/dev/null 2>&1\necho "release: started RustDeskPowerReleaseNow (log: C:/Users/Filip/.claude/logs-safe-to-delete/rustdesk-power/release/latest.txt)"\nexit 0\n' "${2:-}" > "$G/hooks/$1"
@@ -196,16 +200,15 @@ mend_service() {
 }
 # Every try closes RustDesk, so there are three while the service runs. Filip is told once per build: at once when it does
 # not run, else when the last try failed.
-install_failed() {
-  mend_service
+install_failed() { mend_service; tell_pc_install; }
+tell_pc_install() {
   [ "$(get pc_install_told)" != 1 ] || return 0
-  if [ "$SVC" != Running ]; then
-    put pc_install_told 1
-    tell "RustDesk on the PC could not be updated and its service is not running ($SVC), so this PC may not be reachable from outside. To repair it, run C:\dev\tools\rustdesk-power-app\install.ps1 on the PC."
-  elif [ "$(num pc_installs)" -ge 3 ]; then
-    put pc_install_told 1
-    tell "RustDesk on the PC could not be updated, tried 3 times. Its service is running. The next update tries again."
+  if [ "$(get pc_service)" = down ]; then
+    tell "RustDesk on the PC could not be updated and its service is not running (${SVC:-no answer}), so this PC may not be reachable from outside. To repair it, run C:\dev\tools\rustdesk-power-app\install.ps1 on the PC." && put pc_install_told 1
+  elif install_gave_up pc; then
+    tell "RustDesk on the PC could not be updated, tried 3 times. Its service is running. The next update tries again." && put pc_install_told 1
   fi
+  return 0
 }
 
 install_phone() {
@@ -227,8 +230,8 @@ install_phone() {
 # No room, or another signature: it would fail for ever, and every try sends the whole app to the phone. Told once per build.
 tell_phone_install() {
   install_gave_up phone || return 0
-  put phone_install_told 1
-  tell "RustDesk on the phone could not be installed, tried 3 times. It keeps the version it has. The next update tries again."
+  tell "RustDesk on the phone could not be installed, tried 3 times. It keeps the version it has. The next update tries again." && put phone_install_told 1
+  return 0
 }
 
 # A build that failed twice, or was cut off twice, is given up: Filip is told, once.
@@ -237,7 +240,7 @@ tell_gave_up() {
   for d in pc phone; do
     gave_up $d || continue
     [ $d = pc ] && name=PC || name=phone
-    put "${d}_told" 1; tell "RustDesk on the $name could not be updated, tried twice. It keeps the version it has."
+    tell "RustDesk on the $name could not be updated, tried twice. It keeps the version it has." && put "${d}_told" 1
   done
 }
 # The files changed while they were being built: the build is not of the commit. Not a failed try.
@@ -250,8 +253,7 @@ wait_on() {  # $1 = what stops it, one per line; $2 = the same for Filip
   if wait_news || [ "$MODE" != --install-pending ]; then say "release WAITS for:"; echo "$1" | head -20; fi
   if [ "$(num wait_since)" = 0 ]; then put wait_since "$(date +%s)"; put wait_told 0
   elif wait_news; then
-    put wait_told 1
-    tell "A RustDesk update has been waiting since $(date -d "@$(num wait_since)" '+%m/%d/%Y %I:%M %p'), because in C:\dev\rustdesk-power $2. It goes out by itself once that is settled."
+    tell "A RustDesk update has been waiting since $(date -d "@$(num wait_since)" '+%m/%d/%Y %I:%M %p'), because in C:\dev\rustdesk-power $2. It goes out by itself once that is settled." && put wait_told 1
   fi
   return 0
 }
@@ -339,7 +341,7 @@ main() {
       [ "$(num phone_installs)" -lt 3 ] || put phone_installs 2
     fi
     tell_gave_up; tell_phone_install
-    if install_gave_up pc; then install_failed; elif [ "$(get pc_service)" = down ]; then mend_service; fi
+    if install_gave_up pc || [ "$(get pc_service)" = down ]; then mend_service; fi
     if [ "$MODE" = --install-pending ] && ! owed; then break; fi  # there was only something to tell
     if stopped; then break; fi
     if [ "$MODE" != --install-pending ] || build_owed; then release_once; fi
@@ -347,6 +349,7 @@ main() {
     [ -f "$RERUN" ] || break
     MODE=$(cat "$RERUN"); say "a new commit came in meanwhile: again"
   done
+  tell_pc_install  # at the end: the install of this run may have repaired it
   [ -n "$WAITS" ] || put wait_since 0
   : "${RESULT_PC:=$(idle pc)}" "${RESULT_PHONE:=$(idle phone)}"
   say "RESULT pc=$RESULT_PC phone=$RESULT_PHONE"

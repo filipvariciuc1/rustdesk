@@ -11,7 +11,7 @@ take() {  # a function of release.sh by its name; the real folder is not in it
   eval "$(awk -v f="$1() {" 'index($0, f) == 1 { on = 1; print; if (/}$/) exit; next } on { print; if ($0 == "}") exit }' "$SRC" | sed 's#C:\\dev\\#X:\\#g; s#C:/dev/#X:/#g')"
 }
 for f in get num put dirty retry undo_cut_off off_branch build_owed install_pc_due install_gave_up installs owed held work wait_news wait_on \
-  edits_text gave_up tell tell_gave_up mend_service install_failed install_phone_due tell_phone_install install_pc install_phone fp_rust fp_app sig pc_sig mtime moved \
+  edits_text gave_up tell tell_gave_up mend_service install_failed tell_pc_install install_phone_due tell_phone_install install_pc install_phone fp_rust fp_app sig pc_sig mtime moved \
   release_once install_waiting idle stopped; do take $f; done
 # The stand-ins
 say() { echo "say $*" >> "$CALLS"; }
@@ -20,7 +20,7 @@ phone_vc() { cat "$W/phone_has" 2>/dev/null || echo 1; }
 timeout() { case "$*" in *'install -r'*) echo "install phone" >> "$CALLS"; echo "Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]";; esac; }
 sleep() { echo "sleep $*" >> "$CALLS"; }
 SERVICE=Running
-ps1() { echo "ps1 $*" >> "$CALLS"; case "$*" in *busy*) echo checked;; *service*) echo "$SERVICE";; esac; }
+ps1() { echo "ps1 $*" >> "$CALLS"; case "$*" in *'Do tell'*) [ -f "$W/tell_fails" ] || echo told;; *busy*) echo checked;; *service*) echo "$SERVICE";; esac; }
 powershell.exe() {
   echo "install pc" >> "$CALLS"; cp "$STATE" "$W/state_then"  # what a restart in the middle of the install leaves
   if [ -f "$W/install_fails" ]; then echo 'service install did not finish in 180 s'; else echo 'app.so match=True'; echo 'service: Running'; fi
@@ -165,5 +165,19 @@ put app_phone x; MODE=full; release_once; check 'a new build starts from the beg
 put phone_vc 2; install_waiting >> "$CALLS"; check '(it fails once more)' '[ "$(get phone_installs)" = 1 ]'
 echo 2 > "$W/phone_has"; install_waiting; check 'an install that works ends it' '[ "$(get phone_pending)" = 0 ] && [ "$(get phone_installs)" = 0 ] && [ "$(does)" = no ]'
 reset; put phone_vc 2; put phone_pending 1; for i in 1 2 3 4; do install_waiting; done; check 'a phone that is not there is no failed install' '[ "$(num phone_installs)" = 0 ] && [ "$(does)" = yes ]'
+
+# The notification could not be shown (PowerShell did not start): he does not know, so the next run tells him
+untold() {  # $1 = what. The state is ready, $TELL tells it
+  check "$1: something to tell" '[ "$(does)" = yes ]'; touch "$W/tell_fails"; eval "$TELL" >> "$CALLS"
+  check "$1: not shown, so it is tried again" '[ "$(calls "Do tell")" = 1 ] && [ "$(does)" = yes ]'
+  rm "$W/tell_fails"; eval "$TELL" >> "$CALLS"; eval "$TELL" >> "$CALLS"; check "$1: shown, and then quiet" '[ "$(calls "Do tell")" = 2 ] && [ "$(does)" = "$THEN" ]'
+}
+THEN=no
+reset; put pc_build failed; put pc_tries 2; TELL=tell_gave_up; untold 'a PC build was given up'
+reset; put phone_build failed; put phone_tries 2; untold 'a phone build was given up'
+reset; put phone_pending 1; put phone_installs 3; TELL=tell_phone_install; untold 'the phone install was given up'
+reset; put pc_pending 1; put pc_installs 3; TELL=install_failed; untold 'the PC install was given up'
+reset; put app_pc x; put wait_clean 1; put wait_since "$(hours_ago 25)"; echo stray > flutter/note.txt; TELL=release_once; untold 'a day of waiting'
+reset; put pc_installs 1; put pc_service down; SERVICE=Stopped; THEN=yes; TELL=install_failed; untold 'the service does not run'
 
 echo; [ $BAD = 0 ] && echo "all passed" || { echo "$BAD FAILED"; exit 1; }
