@@ -67,19 +67,22 @@ $global:StartWorks = $false
 Service 'it cannot be started: says so' 'Stopped' 'Stopped' 1
 Service 'there is no service any more' $null 'missing' 0
 
-# -Do tell: "told" only when the notification was there. release.sh takes anything else for "he does not know"
-$global:Shown = ''
-function New-Object { if ($global:Fails) { Write-Error 'no memory' } else {
+# -Do tell: "told" only when the notification was there. release.sh takes anything else for "he does not know".
+# In a PowerShell of its own, without a try around the helper: one here would stop it at errors that it runs past for real.
+$made_up = @'
+function Start-Sleep { }
+function New-Object { if ($Fails) { Write-Error 'no memory' } else {
   $n = [pscustomobject]@{ Icon = $null; Visible = $false }
   $n | Add-Member ScriptMethod ShowBalloonTip { $global:Shown = $args[2] }; $n | Add-Member ScriptMethod Dispose { }; $n } }
+'@
 function Tell($what, $fails, $want, $shown) {
-  $global:Fails = $fails; $global:Shown = ''; $last = ''
-  try { $last = @(& $Helper -Do tell -Text 'words' 2>$null)[-1] } catch { }
-  if (($last -eq 'told') -ne $want -or $global:Shown -ne $shown) { $script:bad++; "FAIL $what (said: $last, shown: $global:Shown)" } else { "ok   $what" }
+  $ps = [powershell]::Create(); $ps.Runspace.SessionStateProxy.SetVariable('Fails', $fails)
+  $last = ''; try { $last = @($ps.AddScript("$made_up`n& '$Helper' -Do tell -Text words").Invoke())[-1] } catch { }
+  $saw = $ps.Runspace.SessionStateProxy.GetVariable('Shown'); $ps.Dispose()
+  if (($last -eq 'told') -ne $want -or $saw -ne $shown) { $script:bad++; "FAIL $what (said: $last, shown: $saw)" } else { "ok   $what" }
 }
-Tell 'the notification is shown: told' '' $true 'words'
-Tell 'it cannot be made: not told' 'yes' $false ''
-$global:Fails = ''
+Tell 'the notification is shown: told' $false $true 'words'
+Tell 'it cannot be made: not told' $true $false $null
 
 $odd = @([IO.File]::ReadAllBytes((Resolve-Path $Helper)) | Where-Object { ($_ -lt 32 -and $_ -notin 9, 10, 13) -or $_ -gt 126 })
 if ($odd) { $bad++; "FAIL the helper holds characters nobody sees: $($odd -join ',')" } else { 'ok   no hidden characters in the helper' }
