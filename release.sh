@@ -10,7 +10,8 @@
 # Never ships unfinished edits of another session: while files are edited and not committed, it waits.
 # Never builds or installs while the folder is on another branch, or half way through a merge, rebase or cherry-pick.
 # A build that fails, or is cut off, is tried once more by the 15-min task and never installed. A PC install that fails is
-# tried three times in all. What is given up, or has waited for a day, Filip is told once (a Windows notification).
+# tried three times in all, and without end while it leaves the PC without its service. What is given up, or has waited
+# for a day, Filip is told once (a Windows notification).
 # Tests: tests/release/ (nothing real is built or installed).
 # Log: C:/Users/Filip/.claude/logs-safe-to-delete/rustdesk-power/release/<UTC time>.log (latest.txt names it)
 set -u
@@ -29,7 +30,8 @@ RUST_PATHS="src libs Cargo.toml Cargo.lock build.rs"
 # The state file. For pc and phone: *_pending=1 a good build waits to be installed, *_build=ok|failed the last build
 # (failed = also cut off half way), *_tries builds of this commit so far,
 # *_told=1 Filip knows that it was given up. pc_sig, rust_sig = the files that were built.
-# pc_installs = tries to install the PC build that waits, pc_install_told=1 Filip knows, pc_service=down it did not run after one.
+# pc_installs = tries to install the PC build that waits, pc_install_told=1 Filip knows,
+# pc_service=down the service did not run after one, or nobody has looked yet.
 # wait_clean=1 a build is put off. wait_since, wait_told = since when nothing can go out (0 = not now), and if Filip knows.
 get() { grep -m1 "^$1=" "$STATE" 2>/dev/null | cut -d= -f2-; }
 num() { local n; n=$(get "$1"); echo "${n:-0}"; }
@@ -70,7 +72,8 @@ undo_cut_off() {
   say "a phone build left its edits: $(bash "$P/android/build-phone.sh" --undo 2>&1 | tail -1)"
 }
 build_owed() { retry pc || retry phone || [ "$(get wait_clean)" = 1 ]; }
-install_pc_due() { [ "$(get pc_pending)" = 1 ] && [ "$(num pc_installs)" -lt 3 ]; }
+# No limit while the service does not run: a service that is gone cannot be started, only an install brings it back.
+install_pc_due() { [ "$(get pc_pending)" = 1 ] && { [ "$(num pc_installs)" -lt 3 ] || [ "$(get pc_service)" = down ]; }; }
 install_gave_up() { [ "$(get pc_pending)" = 1 ] && [ "$(num pc_installs)" -ge 3 ] && [ "$(get pc_install_told)" != 1 ]; }
 installs() { install_pc_due || [ "$(get phone_pending)" = 1 ]; }
 owed() { installs || build_owed; }
@@ -175,8 +178,9 @@ install_pc() {
   if [ "$busy" != checked ]; then
     say "PC install WAITS ($(echo "${busy:-unknown: the check gave no answer}" | grep -vx checked | head -3 | tr '\n' ' '))"; return 2
   fi
-  put pc_installs $(($(num pc_installs) + 1))  # an install that is cut off counts too
-  say "PC: install.ps1 -Force (try $(num pc_installs) of 3)"
+  # An install that is cut off counts too, and may have taken the service along: the next run looks at it.
+  put pc_installs $(($(num pc_installs) + 1)); put pc_service down
+  say "PC: install.ps1 -Force (try $(num pc_installs))"
   local out; out=$(powershell.exe -NoProfile -ExecutionPolicy Bypass -File 'C:\dev\tools\rustdesk-power-app\install.ps1' -Force 2>&1 | tr -d '\r')
   echo "$out" | tail -15
   if echo "$out" | grep -q 'match=True' && echo "$out" | grep -q 'service: Running'; then put pc_pending 0; put pc_installs 0; put pc_service ok; say "PC install OK"; return 0; fi
@@ -188,8 +192,8 @@ mend_service() {
   SVC=$(ps1 -Do service | tail -1); SVC=${SVC:-no answer}; say "service: $SVC"
   if [ "$SVC" = Running ]; then put pc_service ok; else put pc_service down; fi
 }
-# Every try closes RustDesk, so there are three. Filip is told once per build: at once when the service does not run, else
-# when the last try failed.
+# Every try closes RustDesk, so there are three while the service runs. Filip is told once per build: at once when it does
+# not run, else when the last try failed.
 install_failed() {
   mend_service
   [ "$(get pc_install_told)" != 1 ] || return 0

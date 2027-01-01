@@ -21,7 +21,7 @@ sleep() { echo "sleep $*" >> "$CALLS"; }
 SERVICE=Running
 ps1() { echo "ps1 $*" >> "$CALLS"; case "$*" in *busy*) echo checked;; *service*) echo "$SERVICE";; esac; }
 powershell.exe() {
-  echo "install pc" >> "$CALLS"
+  echo "install pc" >> "$CALLS"; cp "$STATE" "$W/state_then"  # what a restart in the middle of the install leaves
   if [ -f "$W/install_fails" ]; then echo 'service install did not finish in 180 s'; else echo 'app.so match=True'; echo 'service: Running'; fi
 }
 build_pc() {
@@ -142,6 +142,15 @@ install_pc; install_pc; check 'once per build' '[ "$(calls "Do tell")" = 1 ]'
 check 'the install was given up, the service was not' '[ "$(does)" = yes ]'; mend_service; check '(still not running)' '[ "$(does)" = yes ]'
 SERVICE=Running; mend_service; check 'it runs again: quiet' '[ "$(does)" = no ]'
 reset; SERVICE=; touch "$W/install_fails"; put pc_pending 1; install_pc; check 'no answer about the service is not "running"' 'last "Do tell" | grep -q "not running (no answer)"'
+# A service that is gone cannot be started: only an install brings it back, so the limit of three does not hold then
+reset; SERVICE=missing; touch "$W/install_fails"; put pc_pending 1; for i in 1 2 3 4; do install_waiting; done
+check 'the service is gone: the install is tried again, also a fourth time' '[ "$(calls "^install pc")" = 4 ] && [ "$(does)" = yes ]'
+check 'Filip is told once' '[ "$(calls "Do tell")" = 1 ] && last "Do tell" | grep -q "not running (missing)"'
+rm "$W/install_fails"; SERVICE=Running; install_waiting
+check 'what made it fail is over: the install repairs it' '[ "$(calls "^install pc")" = 5 ] && [ "$(get pc_service)" = ok ] && [ "$(does)" = no ]'
+reset; put pc_pending 1; put pc_installs 2; put pc_install_told 1; put pc_service ok; install_pc; cp "$W/state_then" "$STATE"; SERVICE=missing
+check 'the last install was cut off by a restart, Filip knew already: the service is looked at' '[ "$(does)" = yes ]'
+mend_service; : > "$CALLS"; install_waiting; check 'it is gone: installed again' '[ "$(calls "^install pc")" = 1 ]'
 reset; put pc_pending 1; put pc_installs 3; check 'the third install was cut off by a restart: something to tell' '[ "$(does)" = yes ]'
 install_failed; check 'Filip is told' '[ "$(calls "Do tell")" = 1 ] && [ "$(does)" = no ]'
 

@@ -3,6 +3,7 @@
 #               safe to reinstall. "unknown: ..." without "checked" = Windows gave no answer: do not install.
 #   -Do service : after a failed install. Starts the RustDesk service if it stands still (it is the way in from outside);
 #               the last line is how it is then: Running, Stopped, ... or missing
+#               (missing = nothing to start: release.sh installs again)
 #   -Do tell -Text <words> : a Windows notification (up to 255 characters)
 #   -Do setup : (re)creates the scheduled tasks RustDeskPowerRelease (every 15 min, installs pending
 #               builds) and RustDeskPowerReleaseNow (on demand, run by the post-commit hook)
