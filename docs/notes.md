@@ -15,15 +15,26 @@
 - A wait (edits, a stray new file, the branch) is logged once with the file names; after 24 hours Windows shows one
   notification per wait (`wait_since`, `wait_told`). The same for a PC install that waits because RustDesk looks in use
   (`pc_wait_since`, `pc_wait_told`): a port that only looks like a session ends only when RustDesk starts anew.
-- "He knows" (`*_told`) is written down only when the helper printed `told`, so after the notification was shown.
+- "He knows" (`*_told`) is written down only when the helper printed `told`. Since 01/01/2027 it shows a notification only while
+  Windows takes them (`SHQueryUserNotificationState` = 5: not locked, nothing full screen) and the last input is at most two
+  minutes old: the balloon is gone after 10 seconds, and Windows does not say whether it was seen. Else the 15-min task asks
+  again until he is there, with one log each time (`could NOT tell Filip (not shown: ...)`).
 - `--with-edits` counts only for the run it was asked for. What a cut-off run leaves in `.git/release.rerun` goes out as an
   ordinary release.
 - A build that fails or is cut off is tried once more by the 15-min task and never installed; after the second time
-  Windows shows a notification. A Release folder that someone built by hand since is built again, not installed.
+  Windows shows a notification. A Release folder (`pc_sig`) or phone app (`phone_sig`) that someone built by hand since is built
+  again, not installed.
+- A PC install is good only when `install.ps1` says so and the three files in `C:\Program Files\RustDesk` are the ones that were
+  built: `install.ps1` looks at the time of `app.so`, which stays the same when only Rust changed.
 - A PC install that fails is tried three times per build (`pc_installs`; every try closes RustDesk), then one notification; a
   later commit gives one more try. After a failed install `release-helper.ps1 -Do service` starts the RustDesk service if
   it stands still; while `pc_service=down` the 15-min task repeats that, and he is told at once. The limit of three holds only
-  while the service runs: the installer deletes it first and makes it last, and only an install brings a missing one back.
+  while the service runs: the installer deletes it first and makes it last, and only an install brings a missing one back. So
+  there is one more try every six hours then (`pc_install_at`), not every 15 minutes: each closes RustDesk, and "Stop service" in
+  its own settings is a cause that stays (the installer makes no service while it is set).
+- `pc_install_told` is `1` (he knows that it was given up) or `down` (he knows that the service does not run): each is told once
+  per build, and again only when it changes from one to the other.
+- While the service is missing, a good build that waits goes in before a newer one is made: that one may not build.
 - A phone install that fails is tried three times per build too (`phone_installs`), then one notification.
 - It never installs over a live RustDesk session on the PC (`release-helper.ps1 -Do busy`: TCP links, UDP ports (WebRTC and
   direct sessions have no TCP link), or tab programs) or while the phone app is on screen: it marks it pending and task

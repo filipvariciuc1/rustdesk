@@ -11,7 +11,7 @@
 # Never builds or installs while the folder is on another branch, or half way through a merge, rebase or cherry-pick.
 # A build that fails, or is cut off, is tried once more by the 15-min task and never installed. A PC install that fails is
 # tried three times in all, and then every six hours while it leaves the PC without its service. A phone install that
-# fails is tried three times. What is given up, or has waited for a day, Filip is told once (a Windows notification).
+# fails is tried three times. What is given up, or has waited for a day, Filip is told once (a Windows notification, when he is at the PC).
 # Tests: tests/release/ (nothing real is built or installed).
 # Log: C:/Users/Filip/.claude/logs-safe-to-delete/rustdesk-power/release/<UTC time>.log (latest.txt names it)
 set -u
