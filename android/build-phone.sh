@@ -29,7 +29,7 @@ if running; then
 fi
 undo || exit 1; [ "$1" = --undo ] && exit 0
 D="$1"; N="${2:?build number}"; mkdir -p "$D/orig"
-cp $AA/app/build.gradle $AA/gradle.properties $AA/app/src/main/AndroidManifest.xml "$D/orig/"
+cp $AA/app/build.gradle $AA/gradle.properties $AA/app/src/main/AndroidManifest.xml "$D/orig/" || exit 1
 rm -rf "$CUT.new"; cp -r "$D/orig" "$CUT.new" && cat /proc/$$/winpid > "$CUT.new/pid" && mv "$CUT.new" "$CUT" || exit 1
 trap undo EXIT
 sed -b -i 's/org.gradle.jvmargs=-Xmx1024M/org.gradle.jvmargs=-Xmx4g/' $AA/gradle.properties
