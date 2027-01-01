@@ -13,12 +13,18 @@
 - Nothing is built or installed while the folder is not on `power-buttons`, or git stands half way through a merge, rebase or
   cherry-pick. `--with-edits` does not get around that.
 - A wait (edits, a stray new file, the branch) is logged once with the file names; after 24 hours Windows shows one
-  notification per wait (`wait_since`, `wait_told`).
+  notification per wait (`wait_since`, `wait_told`). The same for a PC install that waits because RustDesk looks in use
+  (`pc_wait_since`, `pc_wait_told`): a port that only looks like a session ends only when RustDesk starts anew.
+- "He knows" (`*_told`) is written down only when the helper printed `told`, so after the notification was shown.
+- `--with-edits` counts only for the run it was asked for. What a cut-off run leaves in `.git/release.rerun` goes out as an
+  ordinary release.
 - A build that fails or is cut off is tried once more by the 15-min task and never installed; after the second time
   Windows shows a notification. A Release folder that someone built by hand since is built again, not installed.
 - A PC install that fails is tried three times per build (`pc_installs`; every try closes RustDesk), then one notification; a
   later commit gives one more try. After a failed install `release-helper.ps1 -Do service` starts the RustDesk service if
-  it stands still; while `pc_service=down` the 15-min task repeats that, and he is told at once.
+  it stands still; while `pc_service=down` the 15-min task repeats that, and he is told at once. The limit of three holds only
+  while the service runs: the installer deletes it first and makes it last, and only an install brings a missing one back.
+- A phone install that fails is tried three times per build too (`phone_installs`), then one notification.
 - It never installs over a live RustDesk session on the PC (`release-helper.ps1 -Do busy`: TCP links, UDP ports (WebRTC and
   direct sessions have no TCP link), or tab programs) or while the phone app is on screen: it marks it pending and task
   `RustDeskPowerRelease` (every 15 min, `--install-pending`) retries. At rest only the process that holds UDP 21119 holds one
