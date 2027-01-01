@@ -20,7 +20,7 @@ phone_vc() { cat "$W/phone_has" 2>/dev/null || echo 1; }
 timeout() { case "$*" in *'install -r'*) echo "install phone" >> "$CALLS"; echo "Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]";; esac; }
 sleep() { echo "sleep $*" >> "$CALLS"; }
 SERVICE=Running
-ps1() { echo "ps1 $*" >> "$CALLS"; case "$*" in *'Do tell'*) [ -f "$W/tell_fails" ] || echo told;; *busy*) printf "%b" "$BUSY";; *service*) echo "$SERVICE";; esac; }
+ps1() { echo "ps1 $*" >> "$CALLS"; case "$*" in *'Do tell'*) if [ -f "$W/tell_fails" ]; then echo 'not shown: locked'; else echo told; fi;; *busy*) printf "%b" "$BUSY";; *service*) echo "$SERVICE";; esac; }
 powershell.exe() {
   echo "install pc" >> "$CALLS"; cp "$STATE" "$W/state_then"  # what a restart in the middle of the install leaves
   if [ -f "$W/install_fails" ]; then echo 'service install did not finish in 180 s'; else echo 'app.so match=True'; echo 'service: Running'; fi
@@ -191,6 +191,7 @@ reset; put phone_pending 1; put phone_installs 3; TELL=tell_phone_install; untol
 reset; put pc_pending 1; put pc_installs 3; TELL=install_failed; untold 'the PC install was given up'
 reset; put app_pc x; put wait_clean 1; put wait_since "$(hours_ago 25)"; echo stray > flutter/note.txt; TELL=release_once; untold 'a day of waiting'
 reset; put pc_installs 1; put pc_service down; SERVICE=Stopped; THEN=yes; TELL=install_failed; untold 'the service does not run'
+check 'and the log says why it was not shown' 'last "could NOT tell" | grep -q "(not shown: locked)"'
 
 # An install that waits for RustDesk on the PC: a port that only looks like a session would hold it up for ever
 reset; put pc_pending 1; BUSY='session over UDP: pid 11 holds 2 UDP ports, 1 at rest\nchecked'; install_waiting

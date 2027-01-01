@@ -67,22 +67,38 @@ $global:StartWorks = $false
 Service 'it cannot be started: says so' 'Stopped' 'Stopped' 1
 Service 'there is no service any more' $null 'missing' 0
 
-# -Do tell: "told" only when the notification was there. release.sh takes anything else for "he does not know".
+# -Do tell: "told" only when the notification was there and somebody could see it. release.sh takes anything else for "he does
+# not know", and it finds "told" in any line, so every line counts here, also one before an error.
 # In a PowerShell of its own, without a try around the helper: one here would stop it at errors that it runs past for real.
+# What Windows says is made up: state 5 = it takes messages, 1 = locked, 2 = something is full screen; idle = seconds since the last input.
+Add-Type 'public static class FakeWin { public static int State, Idle;
+  public static int SHQueryUserNotificationState(out int state) { state = State; return 0; }
+  public static bool GetLastInputInfo(uint[] i) { i[1] = unchecked((uint)(System.Environment.TickCount - Idle * 1000)); return true; } }'
 $made_up = @'
 function Start-Sleep { }
+function Add-Type { if ($args -contains '-PassThru' -and -not $RealWin) { [FakeWin] } else { Microsoft.PowerShell.Utility\Add-Type @args } }
 function New-Object { if ($Fails) { Write-Error 'no memory' } else {
   $n = [pscustomobject]@{ Icon = $null; Visible = $false }
   $n | Add-Member ScriptMethod ShowBalloonTip { $global:Shown = $args[2] }; $n | Add-Member ScriptMethod Dispose { }; $n } }
 '@
-function Tell($what, $fails, $want, $shown) {
-  $ps = [powershell]::Create(); $ps.Runspace.SessionStateProxy.SetVariable('Fails', $fails)
-  $last = ''; try { $last = @($ps.AddScript("$made_up`n& '$Helper' -Do tell -Text words").Invoke())[-1] } catch { }
-  $saw = $ps.Runspace.SessionStateProxy.GetVariable('Shown'); $ps.Dispose()
-  if (($last -eq 'told') -ne $want -or $saw -ne $shown) { $script:bad++; "FAIL $what (said: $last, shown: $saw)" } else { "ok   $what" }
+function RunTell($fails, $real_win) {  # sets $said (all lines) and $saw (the text that was shown)
+  $ps = [powershell]::Create(); $ps.Runspace.SessionStateProxy.SetVariable('Fails', $fails); $ps.Runspace.SessionStateProxy.SetVariable('RealWin', $real_win)
+  try { $null = $ps.AddScript("$made_up`n& '$Helper' -Do tell -Text words | ForEach-Object { `$global:Said += @(`$_) }").Invoke() } catch { }
+  $script:said = @($ps.Runspace.SessionStateProxy.GetVariable('Said')); $script:saw = $ps.Runspace.SessionStateProxy.GetVariable('Shown'); $ps.Dispose()
 }
-Tell 'the notification is shown: told' $false $true 'words'
-Tell 'it cannot be made: not told' $true $false $null
+function Tell($what, $want, $state = 5, $idle = 0, $fails = $false) {
+  [FakeWin]::State = $state; [FakeWin]::Idle = $idle; RunTell $fails $false
+  $shown = if ($want) { 'words' } else { $null }
+  if (($said -contains 'told') -ne $want -or $saw -ne $shown) { $script:bad++; "FAIL $what (said: $($said -join ' | '), shown: $saw)" } else { "ok   $what" }
+}
+Tell 'the notification is shown: told' $true
+Tell 'it cannot be made: not told' $false 5 0 $true
+Tell 'the PC is locked: not shown, not told' $false 1
+Tell 'something is full screen: not shown, not told' $false 2
+Tell 'nobody was at the PC for ten minutes: not shown, not told' $false 5 600
+Tell 'the last input was a minute ago: told' $true 5 60
+RunTell $false $true  # the real question to Windows, but still nothing is shown
+if ("$said" -match '^(told|not shown: .*state [1-7] .* \d[\d,]* s ago)$') { "ok   Windows really answers: $said" } else { $bad++; "FAIL Windows really answers (said: $said)" }
 
 $odd = @([IO.File]::ReadAllBytes((Resolve-Path $Helper)) | Where-Object { ($_ -lt 32 -and $_ -notin 9, 10, 13) -or $_ -gt 126 })
 if ($odd) { $bad++; "FAIL the helper holds characters nobody sees: $($odd -join ',')" } else { 'ok   no hidden characters in the helper' }

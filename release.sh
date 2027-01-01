@@ -41,10 +41,12 @@ num() { local n; n=$(get "$1"); echo "${n:-0}"; }
 put() { touch "$STATE"; grep -v "^$1=" "$STATE" > "$STATE.tmp"; echo "$1=$2" >> "$STATE.tmp"; mv "$STATE.tmp" "$STATE"; }
 say() { echo "[$(date +%T)] $*"; }
 ps1() { powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$HELPER" "$@" | tr -d '\r'; }
-# Yes only when it was shown. Nobody may write down that he knows before that: what he does not know, the next run tells.
+# Yes only when it was shown while he was at the PC. Nobody may write down that he knows before that: what he does not
+# know, the next run tells.
 tell() {
-  if ps1 -Do tell -Text "$1" | grep -x told > /dev/null; then say "told Filip: $1"; return 0; fi
-  say "could NOT tell Filip, the next run tries again: $1"; return 1
+  local out; out=$(ps1 -Do tell -Text "$1")
+  if echo "$out" | grep -qx told; then say "told Filip: $1"; return 0; fi
+  say "could NOT tell Filip (${out:-no answer}), the next run tries again: $1"; return 1
 }
 
 write_hook() {  # $1 = hook, $2 = extra line

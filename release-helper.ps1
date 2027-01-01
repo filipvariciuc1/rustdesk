@@ -4,7 +4,8 @@
 #   -Do service : after a failed install. Starts the RustDesk service if it stands still (it is the way in from outside);
 #               the last line is how it is then: Running, Stopped, ... or missing
 #               (missing = nothing to start: release.sh installs again)
-#   -Do tell -Text <words> : a Windows notification (up to 255 characters). Prints "told" after it, and only then
+#   -Do tell -Text <words> : a Windows notification (up to 255 characters), only when somebody can see it now.
+#               Prints "told" after it, and only then; else why not: release.sh asks again with its next run
 #   -Do setup : (re)creates the scheduled tasks RustDeskPowerRelease (every 15 min, installs pending
 #               builds) and RustDeskPowerReleaseNow (on demand, run by the post-commit hook)
 param([string]$Do = 'busy', [string]$Text = '')
@@ -54,6 +55,16 @@ if ($Do -eq 'service') {
 }
 if ($Do -eq 'tell') {
   $ErrorActionPreference = 'Stop'  # whatever goes wrong here: no "told"
+  # The message stands for 10 seconds and is gone after that, and Windows does not say whether it showed it. So only while
+  # Windows takes messages (state 5; locked, full screen or no desktop is another one) and somebody is at the PC.
+  $win = Add-Type -PassThru -Namespace ReleaseHelper -Name Win -MemberDefinition @'
+[DllImport("shell32.dll")] public static extern int SHQueryUserNotificationState(out int state);
+[DllImport("user32.dll")] public static extern bool GetLastInputInfo([In, Out] uint[] sizeAndTime);
+'@
+  $state = 0; $null = $win::SHQueryUserNotificationState([ref]$state)
+  $last = [uint32[]](8, 0); $null = $win::GetLastInputInfo($last)
+  $idle = (([int64][Environment]::TickCount - $last[1]) -band 4294967295) / 1000  # the clock of both starts again at 2^32
+  if ($state -ne 5 -or $idle -gt 120) { 'not shown: Windows is in state {0} (5 = it takes messages), last input {1:n0} s ago' -f $state, $idle; exit 0 }
   Add-Type -AssemblyName System.Windows.Forms, System.Drawing
   $n = New-Object System.Windows.Forms.NotifyIcon
   $n.Icon = [System.Drawing.SystemIcons]::Warning; $n.Visible = $true
