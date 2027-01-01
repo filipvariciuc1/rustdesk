@@ -45,6 +45,19 @@
   `android/build-phone.sh --undo` takes back only those edits, never while that build still runs.
 - Tests: `tests/release/` (`helper-test.ps1`, `build-phone-test.sh`, `parts-test.sh` = single functions of `release.sh`,
   `release-test.sh` = the whole script with stand-ins).
+- Known, not done (last reading, 01/01/2027; line numbers of `6a513c301`; all unlikely; cures (1) to (4) were tried in a scratch copy):
+  (1) "Its service is running" can be false in a last message: the helper looks once, and a service that dies a moment later counts as
+  running. `release-helper.ps1`, before line 53: `if ((& $state) -eq 'Running') { Start-Sleep 10 }`.
+  (2) A PC that is up to date can count as failed (he ran `install.ps1` himself, or it gave up at 180 s although all was in): one more
+  install or a wrong "could not be updated". End of `mend_service`: service runs and the three files are `pc_sig` = `pc_pending` 0.
+  (3) In the 6-hour pause a new build throws the good one away; if the new one fails, nothing repairs the PC any more. `release.sh:312`:
+  `[ "$(get pc_pending)" = 1 ]` in place of `install_pc_due`.
+  (4) A phone app built by hand with the same number passes for the good one: line 237 belongs behind the check of `phone_sig`.
+  With the cures of (2) to (4) `parts-test.sh` goes red in 7 places until `reset` empties its made-up Program Files too.
+  (5) "Stop service" chosen in RustDesk's settings makes every release fail and closes the window 4 times a day: do not repeat while
+  `stop-service` is `Y` in `RustDesk2.toml`. (6) "Do not disturb" hides the message, and a session that moves the mouse counts as Filip:
+  a real Windows notification, as in `core_main.rs:317`. (7) "This PC may not be reachable from outside" shows only on that PC: send it to
+  the phone too. (8) "It keeps the version it has" is also said when the service is gone: leave it out while `pc_service=down`.
 - The phone's Rust (`librustdesk.so`) is a prebuilt: a Rust-only change reaches the PC only.
 - Phone versionCode = 2000 + `--build-number` (arm64 split). The phone went to 4074 on 12/04/2026 and is on **4092** (12/20/2026, `.git/release-state`) (a release.sh
   bug passed 2074); it cannot go back down without an uninstall (never), so 4xxx is now normal and release.sh
