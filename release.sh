@@ -30,8 +30,9 @@ RUST_PATHS="src libs Cargo.toml Cargo.lock build.rs"
 # The state file. For pc and phone: *_pending=1 a good build waits to be installed, *_build=ok|failed the last build
 # (failed = also cut off half way), *_tries builds of this commit so far,
 # *_told=1 Filip knows that it was given up. pc_sig, rust_sig = the files that were built.
-# pc_installs = tries to install the PC build that waits, pc_install_at = when the last one failed, pc_install_told=1 Filip
-# knows, pc_service=down the service did not run after one, or nobody has looked yet.
+# pc_installs = tries to install the PC build that waits, pc_install_at = when the last one failed, pc_install_told = what
+# Filip knows of it: 1 that it was given up, down that it left the PC without its service.
+# pc_service=down the service did not run after one, or nobody has looked yet.
 # phone_installs, phone_install_told = the same for the phone, but only tries that failed.
 # wait_clean=1 a build is put off. wait_since, wait_told = since when nothing can go out (0 = not now), and if Filip knows.
 # pc_wait_since, pc_wait_told = the same for a PC install that waits because RustDesk looks in use.
@@ -207,13 +208,13 @@ mend_service() {
   SVC=$(ps1 -Do service | tail -1); SVC=${SVC:-no answer}; say "service: $SVC"
   if [ "$SVC" = Running ]; then put pc_service ok; else put pc_service down; fi
 }
-# There are three tries while the service runs. Filip is told once per build: at once when it does
-# not run, else when the last try failed.
+# There are three tries while the service runs. Filip is told at once when it does not run, else when the last try failed.
+# Each of the two once per build, and again only when it changes: knowing the one must not hide the other.
 install_failed() { mend_service; tell_pc_install; }
 tell_pc_install() {
-  [ "$(get pc_install_told)" != 1 ] || return 0
   if [ "$(get pc_service)" = down ]; then
-    tell "RustDesk on the PC could not be updated and its service is not running (${SVC:-no answer}), so this PC may not be reachable from outside. To repair it, run C:\dev\tools\rustdesk-power-app\install.ps1 on the PC." && put pc_install_told 1
+    [ "$(get pc_install_told)" != down ] || return 0
+    tell "RustDesk on the PC could not be updated and its service is not running (${SVC:-no answer}), so this PC may not be reachable from outside. To repair it, run C:\dev\tools\rustdesk-power-app\install.ps1 on the PC." && put pc_install_told down
   elif install_gave_up pc; then
     tell "RustDesk on the PC could not be updated, tried 3 times. Its service is running. The next update tries again." && put pc_install_told 1
   fi

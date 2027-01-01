@@ -141,7 +141,11 @@ reset; touch "$W/install_fails"; SERVICE=Stopped; put pc_pending 1; install_pc
 check 'the service does not run after it: Filip is told at once' '[ "$(calls "Do tell")" = 1 ] && last "Do tell" | grep -q "service is not running (Stopped)"'
 install_pc; install_pc; check 'once per build' '[ "$(calls "Do tell")" = 1 ]'
 check 'the install was given up, the service was not' '[ "$(does)" = yes ]'; mend_service; check '(still not running)' '[ "$(does)" = yes ]'
-SERVICE=Running; mend_service; check 'it runs again: quiet' '[ "$(does)" = no ]'
+SERVICE=Running; mend_service; check 'it runs again, but the update was given up: something to tell' '[ "$(does)" = yes ]'; tell_pc_install; tell_pc_install
+check 'Filip is told, once' '[ "$(calls "Do tell")" = 2 ] && last "Do tell" | grep -q "tried 3 times. Its service is running." && [ "$(does)" = no ]'
+# What he knows of an older try must not hide that this one lost the service
+SERVICE=missing; put pc_installs 2; install_pc; check 'the next commit tries once more and loses the service: told, although he knew of the failures' '[ "$(calls "Do tell")" = 3 ] && last "Do tell" | grep -q "not running (missing)"'
+put pc_installs 2; install_pc; check 'once' '[ "$(calls "Do tell")" = 3 ]'
 reset; SERVICE=; touch "$W/install_fails"; put pc_pending 1; install_pc; check 'no answer about the service is not "running"' 'last "Do tell" | grep -q "not running (no answer)"'
 # A service that is gone cannot be started: only an install brings it back, so the limit of three does not hold then.
 # Every try closes RustDesk, so from the fourth on there are six hours between two.

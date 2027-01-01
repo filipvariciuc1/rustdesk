@@ -198,6 +198,8 @@ sandbox install  # F5
 touch "$S/install_fails"; commit flutter/lib/main.dart dart2; run; for i in 1 2 3 4; do run --install-pending; done
 check 'an install that keeps failing is tried 3 times, and Filip is told once' '[ "$(calls "install pc")" = 3 ] && [ "$(calls "Do tell")" = 1 ]'
 check 'and the result says so' 'st last_result | grep -q "pc=install FAILED"'
+echo missing > "$S/service"; commit docs/notes.md again; run; run --install-pending; run --install-pending
+check 'the next commit gives one more try, and this one loses the service: Filip is told that too, once' '[ "$(calls "install pc")" = 4 ] && [ "$(calls "Do tell")" = 2 ] && [ "$(calls "Do tell.*not running (missing)")" = 1 ]'
 rm "$S/install_fails"; commit docs/notes.md more; run; check 'the next commit tries it again' 'on_pc "dart2 rust1"'
 touch "$S/install_fails"; echo missing > "$S/service"; commit flutter/lib/main.dart dart3; : > "$S/calls"; run; for i in 1 2 3 4 5; do run --install-pending; done
 check 'an install that left the PC without the service: three tries, then not one every 15 minutes' '[ "$(calls "install pc")" = 3 ] && [ "$(st pc_service)" = down ]'
