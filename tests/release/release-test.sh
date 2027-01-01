@@ -54,7 +54,7 @@ EOF
   stub adb <<'EOF'
 #!/bin/bash
 case "$*" in
-  *get-state*) echo device;;
+  *get-state*) [ -f "$S/phone_away" ] || echo device;;
   *'dumpsys package'*) echo "    versionCode=$(cat "$S/phone_vc" 2>/dev/null || echo 4092) minSdk=22";;
   *'install -r'*) echo "install phone" >> "$S/calls"; [ -f "$S/phone_full" ] && { echo 'Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]'; exit 1; }
     A=$S/repo/flutter/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
@@ -142,6 +142,10 @@ check 'a build by hand in the same folder is not installed' 'on_pc "dart1 rust1"
 run --install-pending; check 'the commit is built again and installed' 'on_pc "dart2 rust1"'
 echo by-hand > "$S/repo/target/release/librustdesk.dll"; commit flutter/lib/main.dart dart3; run
 check 'a dll built by hand is not shipped with the next commit' 'on_pc "dart3 rust1"'
+touch "$S/phone_away"; commit flutter/lib/main.dart dart4; run; rm "$S/phone_away"
+printf '4999\nhand-made\n' > "$S/repo/flutter/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk"; run --install-pending
+check 'a phone app built by hand while the good one waited for the phone is not installed' 'on_phone dart3 && [ "$(st phone_build)" = failed ]'
+run --install-pending; check 'the good one is built again and installed' 'on_phone dart4'
 
 sandbox edits  # R9
 echo new > "$S/repo/flutter/lib/other.dart"; echo unfinished > "$S/repo/flutter/lib/main.dart"; commit src/lib.rs rust2; run

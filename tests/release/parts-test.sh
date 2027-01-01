@@ -184,6 +184,11 @@ put app_phone x; MODE=full; release_once; check 'a new build starts from the beg
 put phone_vc 2; install_waiting >> "$CALLS"; check '(it fails once more)' '[ "$(get phone_installs)" = 1 ]'
 echo 2 > "$W/phone_has"; install_waiting; check 'an install that works ends it' '[ "$(get phone_pending)" = 0 ] && [ "$(get phone_installs)" = 0 ] && [ "$(does)" = no ]'
 reset; put phone_vc 2; put phone_pending 1; for i in 1 2 3 4; do install_waiting; done; check 'a phone that is not there is no failed install' '[ "$(num phone_installs)" = 0 ] && [ "$(does)" = yes ]'
+# The phone gets the app that was built here, not what lies in the build folder by now
+reset; echo mine > "$APK"; put app_phone x; MODE=full; release_once; put phone_vc 2; echo serial > "$W/phone_is_here"; echo by-hand > "$APK"; MODE=--install-pending; install_waiting >> "$CALLS"
+check 'somebody built a phone app by hand since: it is not installed' '[ "$(calls "^install phone")" = 0 ] && [ "$(get phone_pending)" = 0 ] && [ "$(num phone_installs)" = 0 ]'
+check 'and the good one is built again' '[ "$(does)" = yes ]'; : > "$CALLS"; release_once; install_waiting >> "$CALLS"; check '(built and installed)' '[ "$(calls "^build phone")" = 1 ] && [ "$(calls "^install phone")" = 1 ]'
+rm "$APK"
 
 # The notification could not be shown (PowerShell did not start): he does not know, so the next run tells him
 untold() {  # $1 = what. The state is ready, $TELL tells it

@@ -33,7 +33,7 @@ RUST_PATHS="src libs Cargo.toml Cargo.lock build.rs"
 # pc_installs = tries to install the PC build that waits, pc_install_at = when the last one failed, pc_install_told = what
 # Filip knows of it: 1 that it was given up, down that it left the PC without its service.
 # pc_service=down the service did not run after one, or nobody has looked yet.
-# phone_installs, phone_install_told = the same for the phone, but only tries that failed.
+# phone_sig = the phone app that was built. phone_installs, phone_install_told = as for the PC, but only tries that failed.
 # wait_clean=1 a build is put off. wait_since, wait_told = since when nothing can go out (0 = not now), and if Filip knows.
 # pc_wait_since, pc_wait_told = the same for a PC install that waits because RustDesk looks in use.
 get() { grep -m1 "^$1=" "$STATE" 2>/dev/null | cut -d= -f2-; }
@@ -232,6 +232,10 @@ install_phone() {
   if echo "$top" | grep -q "$PKG"; then say "phone install WAITS (RustDesk Church is open on the phone)"; return 2; fi
   got=$(phone_vc "$s")
   if [ "$got" = "$want" ]; then put phone_pending 0; put phone_installs 0; say "phone already has $want"; return 0; fi
+  if [ -n "$(get phone_sig)" ] && [ "$(sig "$APK")" != "$(get phone_sig)" ]; then
+    say "phone: the app in the build folder is not the one that was waiting (built by hand since?): not installing it, building again"
+    put phone_pending 0; put phone_build failed; put phone_tries 0; return 3
+  fi
   say "phone: adb install -r $want via $s (has ${got:-none})"
   timeout 600 "$ADB" -s "$s" install -r "$APK" 2>&1 | tail -2
   got=$(phone_vc "$s")
@@ -317,7 +321,7 @@ release_once() {
       put phone_pending 0; put phone_build failed; put phone_tries $(($(num phone_tries) + 1))
       if ! build_phone; then RESULT_PHONE="build FAILED"; tell_gave_up
       elif [ "$MODE" != --with-edits ] && [ "$(fp_app)" != "$afp" ]; then RESULT_PHONE="files changed during the build"; moved phone
-      else put app_phone "$afp"; put phone_build ok; put phone_pending 1; put phone_installs 0; put phone_install_told 0; fi
+      else put app_phone "$afp"; put phone_sig "$(sig "$APK")"; put phone_build ok; put phone_pending 1; put phone_installs 0; put phone_install_told 0; fi
     fi
   fi
 }
@@ -327,7 +331,7 @@ install_waiting() {
     install_pc; case $? in 0) RESULT_PC=installed;; 2) RESULT_PC=waiting;; 3) RESULT_PC="build replaced, building again";; *) RESULT_PC="install FAILED";; esac
   fi
   if install_phone_due; then
-    install_phone; case $? in 0) RESULT_PHONE="installed $(get phone_vc)";; 2) RESULT_PHONE=waiting;; *) RESULT_PHONE="install FAILED";; esac
+    install_phone; case $? in 0) RESULT_PHONE="installed $(get phone_vc)";; 2) RESULT_PHONE=waiting;; 3) RESULT_PHONE="build replaced, building again";; *) RESULT_PHONE="install FAILED";; esac
   fi
 }
 
