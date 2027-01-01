@@ -7,8 +7,8 @@ seat tabs. **This repository is public: never write a PIN, password, token or pr
   `church_android.dart`). Rust: `src/`. Scripts for device tabs: `android/`. Seat tabs: `rdp-view/`. Sync hub (Cloudflare Worker + D1):
   `church-sync-hub/`.
 - **Every commit, merge or pull on `power-buttons` releases by itself**: a git hook runs `./release.sh`, which builds what changed and installs it
-  on his PC and phone. Commit only what may go live. While files are edited and not committed it waits, so finish or commit yours. To try a change
-  on his devices before a commit, run `./release.sh --with-edits` in the background.
+  on his PC and phone. Commit only what may go live. While files are edited and not committed, or the folder is on another branch, it waits,
+  so finish or commit yours. To try a change on his devices before a commit, run `./release.sh --with-edits` in the background.
   Result: `.git/release-state` and the log named in `C:/Users/Filip/.claude/logs-safe-to-delete/rustdesk-power/release/latest.txt`.
 - Lost hooks or fresh clone: `./release.sh --setup`. Tests of the release scripts: `tests/release/`. How to switch it off: `docs/notes.md`.
 - Build by hand, in `flutter/`: `PATH=/c/dev/tools/flutter-rustdesk/bin:$PATH flutter build windows --release`. Flutter **3.24.5 only**, never the

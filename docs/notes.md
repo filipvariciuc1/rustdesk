@@ -10,11 +10,24 @@
   `C:/Users/Filip/.claude/logs-safe-to-delete/rustdesk-power/release/`; state in `.git/release-state`.
 - Since 12/31/2026 it builds the commit, not the folder: while `src`, `libs`, `flutter` or `android` hold edits that are
   not committed, it waits (`wait_clean=1` in the state) and the 15-min task builds once they are committed or gone.
+- Nothing is built or installed while the folder is not on `power-buttons`, or git stands half way through a merge, rebase or
+  cherry-pick. `--with-edits` does not get around that.
+- A wait (edits, a stray new file, the branch) is logged once with the file names; after 24 hours Windows shows one
+  notification per wait (`wait_since`, `wait_told`).
 - A build that fails or is cut off is tried once more by the 15-min task and never installed; after the second time
   Windows shows a notification. A Release folder that someone built by hand since is built again, not installed.
-- It never installs over a live RustDesk session on the PC (`release-helper.ps1 -Do busy`: TCP links, UDP ports beyond
-  the two that `--server` always holds (WebRTC and direct sessions have no TCP link), or tab programs) or while the phone app is on screen: it marks it pending and task `RustDeskPowerRelease`
-  (every 15 min, `--install-pending`) retries. Phone over the relay only on Wi-Fi.
+- A PC install that fails is tried three times per build (`pc_installs`; every try closes RustDesk), then one notification; a
+  later commit gives one more try. After a failed install `release-helper.ps1 -Do service` starts the RustDesk service if
+  it stands still; while `pc_service=down` the 15-min task repeats that, and he is told at once.
+- It never installs over a live RustDesk session on the PC (`release-helper.ps1 -Do busy`: TCP links, UDP ports (WebRTC and
+  direct sessions have no TCP link), or tab programs) or while the phone app is on screen: it marks it pending and task
+  `RustDeskPowerRelease` (every 15 min, `--install-pending`) retries. At rest only the process that holds UDP 21119 holds one
+  more UDP port: `--server`, or the open window when the service is gone (then it is no session, and the install repairs it).
+  "unknown" = Windows could not list something: it waits. Phone over the relay only on Wi-Fi.
+- While a phone build has its edits in the tree, `.git/phone-build` holds its process id and the three files as they were.
+  `android/build-phone.sh --undo` takes back only those edits, never while that build still runs.
+- Tests: `tests/release/` (`helper-test.ps1`, `build-phone-test.sh`, `parts-test.sh` = single functions of `release.sh`,
+  `release-test.sh` = the whole script with stand-ins).
 - The phone's Rust (`librustdesk.so`) is a prebuilt: a Rust-only change reaches the PC only.
 - Phone versionCode = 2000 + `--build-number` (arm64 split). The phone went to 4074 on 12/04/2026 and is on **4092** (12/20/2026, `.git/release-state`) (a release.sh
   bug passed 2074); it cannot go back down without an uninstall (never), so 4xxx is now normal and release.sh
