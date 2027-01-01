@@ -27,11 +27,13 @@ RUST_PATHS="src libs Cargo.toml Cargo.lock build.rs"
 
 # The state file. For pc and phone: *_pending=1 a good build waits to be installed, *_build=ok|failed the last build
 # (failed = also cut off half way), *_tries builds of this commit so far. pc_sig, rust_sig = the files that were built.
+# wait_clean=1 a build is put off. wait_since, wait_told = since when nothing can go out (0 = not now), and if Filip knows.
 get() { grep -m1 "^$1=" "$STATE" 2>/dev/null | cut -d= -f2-; }
 num() { local n; n=$(get "$1"); echo "${n:-0}"; }
 put() { touch "$STATE"; grep -v "^$1=" "$STATE" > "$STATE.tmp"; echo "$1=$2" >> "$STATE.tmp"; mv "$STATE.tmp" "$STATE"; }
 say() { echo "[$(date +%T)] $*"; }
 ps1() { powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$HELPER" "$@" | tr -d '\r'; }
+tell() { say "told Filip: $1"; ps1 -Do tell -Text "$1" || true; }
 
 write_hook() {  # $1 = hook, $2 = extra line
   printf '#!/bin/sh\n# rustdesk-power: release every commit on power-buttons to the PC and phone (release.sh --setup wrote this)\n%s[ "$(git rev-parse --abbrev-ref HEAD)" = power-buttons ] || exit 0\nMSYS_NO_PATHCONV=1 schtasks.exe /run /tn RustDeskPowerReleaseNow >/dev/null 2>&1\necho "release: started RustDeskPowerReleaseNow (log: C:/Users/Filip/.claude/logs-safe-to-delete/rustdesk-power/release/latest.txt)"\nexit 0\n' "${2:-}" > "$G/hooks/$1"
@@ -54,7 +56,7 @@ off_branch() {
   done
 }
 # Edits that are not committed, in what goes into a build (new files included).
-dirty() { git --no-optional-locks status --porcelain -- $RUST_PATHS flutter android ':!flutter/pubspec.lock' 2>/dev/null; }
+dirty() { git --no-optional-locks status --porcelain -- $RUST_PATHS flutter android ':!flutter/pubspec.lock' 2>/dev/null || echo "?? (git status gives no answer)"; }
 retry() { [ "$(get "$1_build")" = failed ] && [ "$(num "$1_tries")" -lt 2 ]; }
 # A phone build that was killed leaves its own edits in the tree, which would look like someone's work, and a note of them
 # in .git/phone-build. build-phone.sh takes out what is in that note, and nothing while the build still runs.
@@ -71,10 +73,15 @@ held() {
   if [ -z "$h" ] && ! installs && [ ! -f "$RERUN" ]; then h=$(dirty); fi
   echo "$h"
 }
+# Something to say about the wait: it is new, or it has lasted a day and Filip does not know.
+wait_news() {
+  local since; since=$(num wait_since)
+  [ "$since" = 0 ] || { [ "$(get wait_told)" != 1 ] && [ $(($(date +%s) - since)) -ge 86400 ]; }
+}
 # For the 15-min task: is there something to do now. Only reads, so it needs no lock.
 work() {
   owed || [ -f "$RERUN" ] || return 1
-  [ -z "$(held)" ]
+  [ -z "$(held)" ] || wait_news
 }
 # Nothing to do: no log, no lock.
 if [ "$MODE" = --install-pending ]; then undo_cut_off; work || exit 0; fi
@@ -190,17 +197,33 @@ failed() {  # $1 = pc or phone, $2 = its name for Filip
 # The files changed while they were being built: the build is not of the commit. Not a failed try.
 moved() { put "$1_tries" $(($(num "$1_tries") - 1)); put wait_clean 1; say "files changed during the build: not installing it"; }
 
+# Nothing can go out while this lasts. The 15-min task logs it once; after a day Filip gets a notification, once.
+# The wait is over when a run ends without coming here (see main).
+wait_on() {  # $1 = what stops it, one per line; $2 = the same for Filip
+  WAITS=1
+  if wait_news || [ "$MODE" != --install-pending ]; then say "release WAITS for:"; echo "$1" | head -20; fi
+  if [ "$(num wait_since)" = 0 ]; then put wait_since "$(date +%s)"; put wait_told 0
+  elif wait_news; then
+    put wait_told 1
+    tell "A RustDesk update has been waiting since $(date -d "@$(num wait_since)" '+%m/%d/%Y %I:%M %p'), because in C:\dev\rustdesk-power $2. It goes out by itself once that is settled."
+  fi
+  return 0
+}
+edits_text() {  # $1 = lines of git status
+  local n first; n=$(echo "$1" | wc -l); first=$(echo "$1" | head -1 | cut -c4-51)
+  if [ "$n" = 1 ]; then echo "$first is new or changed, and not committed"; else echo "$n files are new or changed, and not committed, the first is $first"; fi
+}
+
 release_once() {
   local rfp afp rust=0 app_pc=0 app_phone=0 edits
   undo_cut_off
   rfp=$(fp_rust); afp=$(fp_app); edits=$(dirty)
   if [ -n "$edits" ] && [ "$MODE" != --with-edits ]; then
-    if [ "$(get rust)$(get app_pc)$(get app_phone)" = "$(fp_rust clean)$(fp_app clean)$(fp_app clean)" ]; then
+    if [ "$(get rust)$(get app_pc)$(get app_phone)" = "$(fp_rust clean)$(fp_app clean)$(fp_app clean)" ] && ! retry pc && ! retry phone; then
       put wait_clean 0; say "nothing to build in this commit"; return
     fi
     put wait_clean 1; RESULT_PC="waiting for edits to be committed"; RESULT_PHONE=$RESULT_PC
-    say "build WAITS: these files have edits that are not committed (--with-edits builds them anyway)"
-    echo "$edits" | head -20; return
+    wait_on "$edits" "$(edits_text "$edits")"; return  # --with-edits builds them anyway
   fi
   put wait_clean 0
   if [ -z "$(get rust)" ]; then  # first run: Rust is stale only if a Rust commit is newer than the built dll
@@ -249,14 +272,13 @@ stopped() {
   if [ -n "$why" ] && [ "$MODE" != --install-pending ]; then sleep 5; why=$(off_branch); fi
   [ -n "$why" ] || return 1
   [ "$MODE" = --install-pending ] || put wait_clean 1
-  RESULT_PC="waiting, $why"; RESULT_PHONE=$RESULT_PC
-  say "release WAITS: $why"
+  RESULT_PC="waiting, $why"; RESULT_PHONE=$RESULT_PC; wait_on "$why" "$why"
 }
 
 main() {
   [ "$MODE" = --install-pending ] && [ -f "$RERUN" ] && MODE=$(cat "$RERUN")  # a commit that a cut-off run never saw
   while :; do
-    RESULT_PC=; RESULT_PHONE=; rm -f "$RERUN"
+    RESULT_PC=; RESULT_PHONE=; WAITS=; rm -f "$RERUN"
     if [ "$MODE" != --install-pending ]; then put pc_tries 0; put phone_tries 0; fi
     if stopped; then break; fi
     if [ "$MODE" != --install-pending ] || build_owed; then release_once; fi
@@ -264,6 +286,7 @@ main() {
     [ -f "$RERUN" ] || break
     MODE=$(cat "$RERUN"); say "a new commit came in meanwhile: again"
   done
+  [ -n "$WAITS" ] || put wait_since 0
   say "RESULT pc=${RESULT_PC:-up to date} phone=${RESULT_PHONE:-up to date}"
   put last_result "$TS pc=${RESULT_PC:-up to date} phone=${RESULT_PHONE:-up to date}"
 }

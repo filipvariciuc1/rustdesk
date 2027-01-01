@@ -76,12 +76,12 @@ echo main > flutter/lib/main.dart; git commit -qam main
 on_hold() {  # $1 = where the folder is. Nothing may be built or installed there, whatever is owed
   put wait_clean 1; put wait_since "$(date +%s)"; check "$1: a build that was put off is not made" '[ "$(does)" = no ]'
   put pc_pending 1; put phone_pending 1; check "$1: a build that waits is not installed" '[ "$(does)" = no ]'
-  install_pc; install_phone; MODE=full; check "$1: a release started by hand stops" 'stopped'; MODE=--with-edits; check "$1: with edits too" 'stopped'
+  install_pc; install_phone; MODE=full; check "$1: a release started by hand stops" 'stopped >> "$CALLS"'; MODE=--with-edits; check "$1: with edits too" 'stopped >> "$CALLS"'
   check "$1: nothing was built or installed" '[ "$(calls "^build\|^install\|ask the phone\|busy")" = 0 ]'
 }
 reset; git switch -q side; on_hold 'another branch'; git switch -q power-buttons; check 'back on power-buttons: it goes on' '[ "$(does)" = yes ] && ! stopped'
 reset; git switch -q --detach HEAD; on_hold 'no branch'
-reset; git switch -q side; put wait_clean 0; MODE=full; stopped; check 'the commit is remembered for later' '[ "$(get wait_clean)" = 1 ]'
+reset; git switch -q side; put wait_clean 0; MODE=full; stopped >> "$CALLS"; check 'the commit is remembered for later' '[ "$(get wait_clean)" = 1 ]'
 reset; git merge -q side > /dev/null 2>&1; git checkout -q --ours flutter/lib/main.dart; git add -A; check '(a merge stands half way, no edits)' '[ -z "$(dirty)" ] && [ -e "$G/MERGE_HEAD" ]'
 on_hold 'half way through a merge'; git merge --abort
 reset; git cherry-pick side other > /dev/null 2>&1; git checkout -q --ours flutter/lib/main.dart; git add -A; on_hold 'half way through a cherry-pick'; git cherry-pick --abort
@@ -90,5 +90,29 @@ on_hold 'half way through a rebase'; git rebase --abort
 reset; DURING='git switch -q -c later'; put rust x; put app_phone x; MODE=full; release_once
 check 'the branch is changed during the PC build: no phone build there' '[ "$(calls "^build phone")" = 0 ] && [ "$(get wait_clean)" = 1 ]'
 git switch -q power-buttons; git branch -q -D later
+
+# A wait is logged once and told after a day
+reset; put wait_clean 1; put app_pc x; echo stray > flutter/note.txt; echo stray > android/x.log
+check 'a stray file holds a build up: the 15-min task has something to log' '[ "$(does)" = yes ]'
+release_once >> "$CALLS"; check 'it builds nothing and logs the files' '[ "$(calls "^build")" = 0 ] && [ "$(calls "^?? flutter/note.txt")" = 1 ]'
+: > "$CALLS"; check 'once' '[ "$(does)" = no ]'
+put wait_since "$(hours_ago 23)"; check 'after 23 hours: still quiet' '[ "$(does)" = no ]'
+put wait_since "$(hours_ago 25)"; check 'after a day: something to tell' '[ "$(does)" = yes ]'
+release_once >> "$CALLS"; check 'Filip is told, with a file name' '[ "$(calls "Do tell")" = 1 ] && last "Do tell" | grep -q "since ../../.... ..:.. [AP]M.*2 files.*android/x.log"'
+check 'once' '[ "$(does)" = no ]'; release_once >> "$CALLS"; MODE=full; release_once >> "$CALLS"; check 'also when more commits come in' '[ "$(calls "Do tell")" = 1 ]'
+MODE=--install-pending; rm flutter/note.txt android/x.log; check 'the files are gone: it goes on' '[ "$(does)" = yes ]'
+WAITS=; release_once; check 'and the wait is over' '[ -z "$WAITS" ] && [ "$(get wait_clean)" = 0 ]'
+reset; put wait_clean 1; put wait_since "$(hours_ago 25)"; put wait_told 0; git switch -q side
+check 'a day on another branch: something to tell' '[ "$(does)" = yes ]'; stopped >> "$CALLS"; check 'Filip is told' 'last "Do tell" | grep -q "is on side, not on power-buttons"'
+check 'once' '[ "$(does)" = no ]'
+reset; put phone_build failed; put phone_tries 1; echo mine > flutter/lib/main.dart; release_once >> "$CALLS"
+check 'a second try that has to wait is not taken for "nothing to build"' '[ "$(get wait_clean)" = 1 ] && [ "$(does)" = no ]'
+reset; put wait_clean 1; git() { case "$*" in *status*) return 128;; *) command git "$@";; esac; }
+check 'git gives no answer: that is not "no edits"' '[ -n "$(dirty)" ]'; unset -f git
+put wait_since 1; put wait_told 0; MODE=full
+LONG=$(printf 'flutter/%0200d.dart' 1); wait_on "?? $LONG
+?? b" "$(edits_text "?? $LONG
+?? b")" >> "$CALLS"
+check 'the message fits into a Windows notification (255 characters)' 'M=$(last "Do tell"); M=${M#*-Text }; [ ${#M} -le 255 ] && [ ${#M} -gt 150 ]'
 
 echo; [ $BAD = 0 ] && echo "all passed" || { echo "$BAD FAILED"; exit 1; }

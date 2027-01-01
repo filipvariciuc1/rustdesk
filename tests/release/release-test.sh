@@ -170,6 +170,14 @@ git -C "$S/repo" switch -q -c side; commit flutter/lib/main.dart side; : > "$S/c
 check 'another branch: nothing is built or installed' '[ "$(calls "flutter\|phone build\|cargo\|install")" = 0 ] && on_pc "dart1 rust1"'
 git -C "$S/repo" switch -q power-buttons; run --install-pending; check 'back on power-buttons: what waited is installed' 'on_pc "dart2 rust1" && on_phone dart2'
 
+sandbox stray  # F3
+echo stray > "$S/repo/flutter/note.txt"; commit flutter/lib/main.dart dart2; run
+check 'a stray file holds it up, and the log names it' 'on_pc "dart1 rust1" && grep -q "flutter/note.txt" "$(cat "$S/log/latest.txt")"'
+rm -f "$S"/log/*; run --install-pending; check 'then it is quiet' '[ -z "$(ls "$S/log")" ]'
+sed -i "s/^wait_since=.*/wait_since=$(date -d '25 hours ago' +%s)/" "$S/repo/.git/release-state"; run --install-pending; run --install-pending
+check 'after a day Filip is told, once' '[ "$(calls "Do tell.*flutter/note.txt")" = 1 ]'
+rm "$S/repo/flutter/note.txt"; run --install-pending; check 'the file is gone: it is released' 'on_pc "dart2 rust1" && [ "$(st wait_since)" = 0 ]'
+
 sandbox hooks  # R6
 run --setup; G="git -C $S/repo"
 t() { : > "$S/calls"; "${@:2}" > "$S/out" 2>&1; }
