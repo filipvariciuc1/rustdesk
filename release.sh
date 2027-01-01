@@ -192,7 +192,7 @@ install_phone() {
 
 failed() {  # $1 = pc or phone, $2 = its name for Filip
   if [ "$(num "$1_tries")" -lt 2 ]; then say "the 15-min task tries the $2 build once more"
-  else ps1 -Do tell -Text "The $2 build of RustDesk Power failed twice. Nothing new was installed." || true; fi
+  else ps1 -Do tell -Text "RustDesk on the $2 could not be updated, tried twice. It keeps the version it has." || true; fi
 }
 # The files changed while they were being built: the build is not of the commit. Not a failed try.
 moved() { put "$1_tries" $(($(num "$1_tries") - 1)); put wait_clean 1; say "files changed during the build: not installing it"; }
