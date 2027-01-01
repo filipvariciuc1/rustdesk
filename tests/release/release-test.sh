@@ -112,6 +112,8 @@ commit flutter/lib/main.dart dart2; run
 check 'a commit during an install is released too' 'on_pc "dart3 rust1" && on_phone dart3'
 commit flutter/lib/main.dart dart4; touch "$S/repo/.git/release.rerun"; run --install-pending
 check 'a commit left over from a cut-off run: the 15-min task releases it' 'on_pc "dart4 rust1" && on_phone dart4'
+echo half-written > "$S/repo/flutter/lib/main.dart"; echo --with-edits > "$S/repo/.git/release.rerun"; run --install-pending
+check '--with-edits left over from a cut-off run does not ship what is being edited hours later' 'on_pc "dart4 rust1" && on_phone dart4'
 
 sandbox fails  # R7
 touch "$S/flutter_fails"; commit flutter/lib/main.dart dart2; run

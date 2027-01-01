@@ -321,7 +321,8 @@ stopped() {
 }
 
 main() {
-  [ "$MODE" = --install-pending ] && [ -f "$RERUN" ] && MODE=$(cat "$RERUN")  # a commit that a cut-off run never saw
+  [ "$MODE" = --install-pending ] && [ -f "$RERUN" ] && MODE=full  # a commit that a cut-off run never saw.
+  # Never --with-edits here, also when that was asked for: by now other edits may lie there, half finished.
   while :; do
     RESULT_PC=; RESULT_PHONE=; WAITS=; rm -f "$RERUN"
     if [ "$MODE" != --install-pending ]; then put pc_tries 0; put phone_tries 0; put pc_told 0; put phone_told 0
