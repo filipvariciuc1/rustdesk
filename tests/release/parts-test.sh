@@ -67,4 +67,28 @@ check 'an edit of a person in the same file stays' '[ "$(dirty | wc -l)" = 1 ] &
 reset; sed -b -i 's/-Xmx1024M/-Xmx4g/' $A/gradle.properties; undo_cut_off; check 'the same edit made by a person stays' '[ "$(dirty | wc -l)" = 1 ]'
 reset; cut_off "$(cat /proc/$$/winpid)"; undo_cut_off; check 'a phone build that still runs is left alone' '[ "$(dirty | wc -l)" = 3 ] && [ -d "$G/phone-build" ]'
 
+# Only power-buttons goes live
+reset; check 'nothing owed: the 15-min task does nothing' '[ "$(does)" = no ]'
+reset; check 'on power-buttons: go' '[ -z "$(off_branch)" ]'
+git switch -q -c side; echo side > flutter/lib/main.dart; git commit -qam side; git switch -q power-buttons
+git switch -q -c other; echo other > flutter/lib/main.dart; git commit -qam other; git switch -q power-buttons
+echo main > flutter/lib/main.dart; git commit -qam main
+on_hold() {  # $1 = where the folder is. Nothing may be built or installed there, whatever is owed
+  put wait_clean 1; put wait_since "$(date +%s)"; check "$1: a build that was put off is not made" '[ "$(does)" = no ]'
+  put pc_pending 1; put phone_pending 1; check "$1: a build that waits is not installed" '[ "$(does)" = no ]'
+  install_pc; install_phone; MODE=full; check "$1: a release started by hand stops" 'stopped'; MODE=--with-edits; check "$1: with edits too" 'stopped'
+  check "$1: nothing was built or installed" '[ "$(calls "^build\|^install\|ask the phone\|busy")" = 0 ]'
+}
+reset; git switch -q side; on_hold 'another branch'; git switch -q power-buttons; check 'back on power-buttons: it goes on' '[ "$(does)" = yes ] && ! stopped'
+reset; git switch -q --detach HEAD; on_hold 'no branch'
+reset; git switch -q side; put wait_clean 0; MODE=full; stopped; check 'the commit is remembered for later' '[ "$(get wait_clean)" = 1 ]'
+reset; git merge -q side > /dev/null 2>&1; git checkout -q --ours flutter/lib/main.dart; git add -A; check '(a merge stands half way, no edits)' '[ -z "$(dirty)" ] && [ -e "$G/MERGE_HEAD" ]'
+on_hold 'half way through a merge'; git merge --abort
+reset; git cherry-pick side other > /dev/null 2>&1; git checkout -q --ours flutter/lib/main.dart; git add -A; on_hold 'half way through a cherry-pick'; git cherry-pick --abort
+reset; git rebase -q side > /dev/null 2>&1; git checkout -q HEAD -- flutter/lib/main.dart; check '(a rebase stands half way)' '[ -d "$G/rebase-merge" ]'
+on_hold 'half way through a rebase'; git rebase --abort
+reset; DURING='git switch -q -c later'; put rust x; put app_phone x; MODE=full; release_once
+check 'the branch is changed during the PC build: no phone build there' '[ "$(calls "^build phone")" = 0 ] && [ "$(get wait_clean)" = 1 ]'
+git switch -q power-buttons; git branch -q -D later
+
 echo; [ $BAD = 0 ] && echo "all passed" || { echo "$BAD FAILED"; exit 1; }

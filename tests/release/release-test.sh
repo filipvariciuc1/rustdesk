@@ -164,6 +164,12 @@ touch "$S/phone_fails"; commit flutter/lib/main.dart dart3; run; rm "$S/phone_fa
 leftover; touch "$S/phone_runs"; run --install-pending; check 'a phone build that still runs is left alone' '[ "$(st phone_build)" = failed ] && ! on_phone dart3'
 rm "$S/phone_runs"; run --install-pending; check 'a phone build that was killed is done again by the 15-min task' 'on_phone dart3'
 
+sandbox branch  # F2
+echo busy > "$S/busy"; commit flutter/lib/main.dart dart2; run; echo "$FREE" > "$S/busy"  # a good build waits
+git -C "$S/repo" switch -q -c side; commit flutter/lib/main.dart side; : > "$S/calls"; run --install-pending; run; run --with-edits
+check 'another branch: nothing is built or installed' '[ "$(calls "flutter\|phone build\|cargo\|install")" = 0 ] && on_pc "dart1 rust1"'
+git -C "$S/repo" switch -q power-buttons; run --install-pending; check 'back on power-buttons: what waited is installed' 'on_pc "dart2 rust1" && on_phone dart2'
+
 sandbox hooks  # R6
 run --setup; G="git -C $S/repo"
 t() { : > "$S/calls"; "${@:2}" > "$S/out" 2>&1; }

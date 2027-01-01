@@ -8,6 +8,7 @@
 # Never installs over a live remote session on the PC, or over the phone app while it is on screen:
 # it marks the install pending and the 15-min task RustDeskPowerRelease retries it.
 # Never ships unfinished edits of another session: while files are edited and not committed, it waits.
+# Never builds or installs while the folder is on another branch, or half way through a merge, rebase or cherry-pick.
 # A build that fails, or is cut off, is tried once more by the 15-min task and never installed.
 # Tests: tests/release/release-test.sh (nothing real is built or installed).
 # Log: C:/Users/Filip/.claude/logs-safe-to-delete/rustdesk-power/release/<UTC time>.log (latest.txt names it)
@@ -44,6 +45,14 @@ if [ "$MODE" = --setup ]; then
   ps1 -Do setup; exit $?
 fi
 
+# Only power-buttons goes live, and never while git is half way through something. Prints what is wrong, or nothing.
+off_branch() {
+  local b f; b=$(git symbolic-ref -q --short HEAD)
+  [ "$b" = power-buttons ] || { echo "git is on ${b:-no branch}, not on power-buttons"; return; }
+  for f in rebase-merge rebase-apply sequencer MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD; do
+    [ ! -e "$G/$f" ] || { echo "git is half way through a merge, rebase or cherry-pick"; return; }
+  done
+}
 # Edits that are not committed, in what goes into a build (new files included).
 dirty() { git --no-optional-locks status --porcelain -- $RUST_PATHS flutter android ':!flutter/pubspec.lock' 2>/dev/null; }
 retry() { [ "$(get "$1_build")" = failed ] && [ "$(num "$1_tries")" -lt 2 ]; }
@@ -53,11 +62,22 @@ undo_cut_off() {
   [ -d "$G/phone-build" ] || return 0
   say "a phone build left its edits: $(bash "$P/android/build-phone.sh" --undo 2>&1 | tail -1)"
 }
-build_owed() { undo_cut_off; { retry pc || retry phone || [ "$(get wait_clean)" = 1 ]; } && [ -z "$(dirty)" ]; }
-
-# Quick no-op for the 15-min task: nothing pending, nothing put off: no log, no lock.
-if [ "$MODE" = --install-pending ] && [ "$(get pc_pending)" != 1 ] && [ "$(get phone_pending)" != 1 ] &&
-   [ ! -f "$RERUN" ] && ! build_owed; then exit 0; fi
+build_owed() { retry pc || retry phone || [ "$(get wait_clean)" = 1 ]; }
+installs() { [ "$(get pc_pending)" = 1 ] || [ "$(get phone_pending)" = 1 ]; }
+owed() { installs || build_owed; }
+# What stops a release now, or nothing. Edits stop a build, not the install of a good one.
+held() {
+  local h; h=$(off_branch)
+  if [ -z "$h" ] && ! installs && [ ! -f "$RERUN" ]; then h=$(dirty); fi
+  echo "$h"
+}
+# For the 15-min task: is there something to do now. Only reads, so it needs no lock.
+work() {
+  owed || [ -f "$RERUN" ] || return 1
+  [ -z "$(held)" ]
+}
+# Nothing to do: no log, no lock.
+if [ "$MODE" = --install-pending ]; then undo_cut_off; work || exit 0; fi
 
 mkdir -p "$LOGDIR"
 # The run that holds the lock is gone (PC restart, task ended): its bash.exe does not run any more.
@@ -129,7 +149,8 @@ build_phone() {
 }
 
 install_pc() {
-  local want; want=$(get pc_sig)
+  local want why; want=$(get pc_sig); why=$(off_branch)
+  if [ -n "$why" ]; then say "PC install WAITS ($why)"; return 2; fi
   if [ -n "$want" ] && [ "$(pc_sig)" != "$want" ]; then
     say "PC: the Release folder no longer holds the build that was waiting (built by hand since?): not installing it, building again"
     put pc_pending 0; put pc_build failed; put pc_tries 0; return 3
@@ -147,7 +168,9 @@ install_pc() {
 }
 
 install_phone() {
-  local s want got top; want=$(get phone_vc); s=$(phone_serial)
+  local s want got top why; why=$(off_branch)
+  if [ -n "$why" ]; then say "phone install WAITS ($why)"; return 2; fi
+  want=$(get phone_vc); s=$(phone_serial)
   if [ -z "$s" ]; then say "phone install WAITS (phone not on home LAN or Wi-Fi)"; return 2; fi
   top=$(timeout 15 "$ADB" -s "$s" shell "dumpsys activity activities | grep -m1 topResumedActivity" 2>/dev/null)
   if echo "$top" | grep -q "$PKG"; then say "phone install WAITS (RustDesk Church is open on the phone)"; return 2; fi
@@ -200,7 +223,8 @@ release_once() {
     fi
   fi
   if [ $app_phone = 1 ] || [ "$(get phone_build)" = failed ]; then
-    if [ "$(num phone_tries)" -ge 2 ]; then RESULT_PHONE="build FAILED twice, waits for the next commit"; else
+    if [ "$(num phone_tries)" -ge 2 ]; then RESULT_PHONE="build FAILED twice, waits for the next commit"
+    elif [ -n "$(off_branch)" ]; then put wait_clean 1; RESULT_PHONE=waiting; say "phone build WAITS ($(off_branch))"; else
       put phone_pending 0; put phone_build failed; put phone_tries $(($(num phone_tries) + 1))
       if ! build_phone; then RESULT_PHONE="build FAILED"; failed phone phone
       elif [ "$MODE" != --with-edits ] && [ "$(fp_app)" != "$afp" ]; then RESULT_PHONE="files changed during the build"; moved phone
@@ -218,12 +242,24 @@ install_waiting() {
   fi
 }
 
+# Is everything on hold because of the branch. A commit that comes in then is remembered: it goes out later.
+stopped() {
+  local why; why=$(off_branch)
+  # A pull or a cherry-pick starts its release a moment before git has tidied up.
+  if [ -n "$why" ] && [ "$MODE" != --install-pending ]; then sleep 5; why=$(off_branch); fi
+  [ -n "$why" ] || return 1
+  [ "$MODE" = --install-pending ] || put wait_clean 1
+  RESULT_PC="waiting, $why"; RESULT_PHONE=$RESULT_PC
+  say "release WAITS: $why"
+}
+
 main() {
   [ "$MODE" = --install-pending ] && [ -f "$RERUN" ] && MODE=$(cat "$RERUN")  # a commit that a cut-off run never saw
   while :; do
     RESULT_PC=; RESULT_PHONE=; rm -f "$RERUN"
-    if [ "$MODE" != --install-pending ]; then put pc_tries 0; put phone_tries 0; release_once
-    elif build_owed; then release_once; fi
+    if [ "$MODE" != --install-pending ]; then put pc_tries 0; put phone_tries 0; fi
+    if stopped; then break; fi
+    if [ "$MODE" != --install-pending ] || build_owed; then release_once; fi
     [ -f "$RERUN" ] || install_waiting
     [ -f "$RERUN" ] || break
     MODE=$(cat "$RERUN"); say "a new commit came in meanwhile: again"
