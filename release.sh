@@ -47,12 +47,11 @@ fi
 # Edits that are not committed, in what goes into a build (new files included).
 dirty() { git --no-optional-locks status --porcelain -- $RUST_PATHS flutter android ':!flutter/pubspec.lock' 2>/dev/null; }
 retry() { [ "$(get "$1_build")" = failed ] && [ "$(num "$1_tries")" -lt 2 ]; }
-# A phone build that was killed leaves its own edits in the tree, which would look like someone's work. Older than 3 h:
-# no release runs that long (the tasks end after 3 h).
+# A phone build that was killed leaves its own edits in the tree, which would look like someone's work, and a note of them
+# in .git/phone-build. build-phone.sh takes out what is in that note, and nothing while the build still runs.
 undo_cut_off() {
-  local gradle=$P/flutter/android/app/build.gradle
-  grep -q 'applicationId "church' "$gradle" 2>/dev/null && [ -n "$(find "$gradle" -mmin +180)" ] || return 0
-  say "a phone build was cut off: taking its edits out"; bash "$P/android/build-phone.sh" --undo
+  [ -d "$G/phone-build" ] || return 0
+  say "a phone build left its edits: $(bash "$P/android/build-phone.sh" --undo 2>&1 | tail -1)"
 }
 build_owed() { undo_cut_off; { retry pc || retry phone || [ "$(get wait_clean)" = 1 ]; } && [ -z "$(dirty)" ]; }
 
