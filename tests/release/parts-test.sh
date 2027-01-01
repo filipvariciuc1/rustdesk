@@ -115,4 +115,17 @@ LONG=$(printf 'flutter/%0200d.dart' 1); wait_on "?? $LONG
 ?? b")" >> "$CALLS"
 check 'the message fits into a Windows notification (255 characters)' 'M=$(last "Do tell"); M=${M#*-Text }; [ ${#M} -le 255 ] && [ ${#M} -gt 150 ]'
 
+# A build that is given up is told, also when it was cut off and never got to say so
+reset; put phone_build failed; put phone_tries 1; check 'cut off once: tried again' '[ "$(does)" = yes ]'
+put phone_tries 2; check 'cut off twice: something to tell' '[ "$(does)" = yes ]'; tell_gave_up
+check 'Filip is told' '[ "$(calls "Do tell")" = 1 ] && last "Do tell" | grep -q "RustDesk on the phone could not be updated, tried twice. It keeps the version it has."'
+check 'once' '[ "$(does)" = no ]'; tell_gave_up; check '(really once)' '[ "$(calls "Do tell")" = 1 ]'
+check 'and the result does not say "up to date"' 'idle phone | grep -q FAILED && [ "$(idle pc)" = "up to date" ]'
+reset; put app_pc x; put app_phone x; DURING=exit; (release_once); (release_once); DURING=; tell_gave_up
+check 'the PC build was cut off twice, the phone build never started: it is still owed' '[ "$(does)" = yes ]'; release_once
+check 'it is made, and only it' '[ "$(calls "^build phone")" = 1 ] && [ "$(calls "^build pc")" = 2 ] && [ "$(get phone_pending)" = 1 ]'
+reset; touch "$W/build_fails"; put app_pc x; release_once; check 'a build fails once: not told yet' '[ "$(calls "Do tell")" = 0 ] && [ "$(get pc_tries)" = 1 ]'
+release_once; check 'twice: told' '[ "$(calls "Do tell")" = 1 ] && last "Do tell" | grep -q "RustDesk on the PC could not"'
+release_once; check 'not built a third time' '[ "$(calls "^build pc")" = 2 ] && [ "$(calls "Do tell")" = 1 ]'
+
 echo; [ $BAD = 0 ] && echo "all passed" || { echo "$BAD FAILED"; exit 1; }

@@ -26,7 +26,8 @@ HELPER='C:\dev\rustdesk-power\release-helper.ps1'
 RUST_PATHS="src libs Cargo.toml Cargo.lock build.rs"
 
 # The state file. For pc and phone: *_pending=1 a good build waits to be installed, *_build=ok|failed the last build
-# (failed = also cut off half way), *_tries builds of this commit so far. pc_sig, rust_sig = the files that were built.
+# (failed = also cut off half way), *_tries builds of this commit so far,
+# *_told=1 Filip knows that it was given up. pc_sig, rust_sig = the files that were built.
 # wait_clean=1 a build is put off. wait_since, wait_told = since when nothing can go out (0 = not now), and if Filip knows.
 get() { grep -m1 "^$1=" "$STATE" 2>/dev/null | cut -d= -f2-; }
 num() { local n; n=$(get "$1"); echo "${n:-0}"; }
@@ -58,6 +59,8 @@ off_branch() {
 # Edits that are not committed, in what goes into a build (new files included).
 dirty() { git --no-optional-locks status --porcelain -- $RUST_PATHS flutter android ':!flutter/pubspec.lock' 2>/dev/null || echo "?? (git status gives no answer)"; }
 retry() { [ "$(get "$1_build")" = failed ] && [ "$(num "$1_tries")" -lt 2 ]; }
+# Given up, and Filip does not know yet.
+gave_up() { [ "$(get "$1_build")" = failed ] && [ "$(num "$1_tries")" -ge 2 ] && [ "$(get "$1_told")" != 1 ]; }
 # A phone build that was killed leaves its own edits in the tree, which would look like someone's work, and a note of them
 # in .git/phone-build. build-phone.sh takes out what is in that note, and nothing while the build still runs.
 undo_cut_off() {
@@ -80,6 +83,7 @@ wait_news() {
 }
 # For the 15-min task: is there something to do now. Only reads, so it needs no lock.
 work() {
+  if gave_up pc || gave_up phone; then return 0; fi
   owed || [ -f "$RERUN" ] || return 1
   [ -z "$(held)" ] || wait_news
 }
@@ -190,9 +194,14 @@ install_phone() {
   say "FAIL phone install (has ${got:-none}, wanted $want; stays pending)"; return 1
 }
 
-failed() {  # $1 = pc or phone, $2 = its name for Filip
-  if [ "$(num "$1_tries")" -lt 2 ]; then say "the 15-min task tries the $2 build once more"
-  else ps1 -Do tell -Text "RustDesk on the $2 could not be updated, tried twice. It keeps the version it has." || true; fi
+# A build that failed twice, or was cut off twice, is given up: Filip is told, once.
+tell_gave_up() {
+  local d name
+  for d in pc phone; do
+    gave_up $d || continue
+    [ $d = pc ] && name=PC || name=phone
+    put "${d}_told" 1; tell "RustDesk on the $name could not be updated, tried twice. It keeps the version it has."
+  done
 }
 # The files changed while they were being built: the build is not of the commit. Not a failed try.
 moved() { put "$1_tries" $(($(num "$1_tries") - 1)); put wait_clean 1; say "files changed during the build: not installing it"; }
@@ -234,13 +243,14 @@ release_once() {
   [ -n "$(get rust_sig)" ] && [ "$(get rust_sig)" != "$(sig "$DLL")" ] && rust=1
   [ "$(get app_pc)" != "$afp" ] && app_pc=1
   [ "$(get app_phone)" != "$afp" ] && app_phone=1
+  [ $app_phone = 0 ] || put phone_build failed  # owed from here on, also when the PC build before it is cut off
   say "changed: rust=$rust pc_app=$app_pc phone_app=$app_phone (rust $rfp, app $afp)"
   if [ $rust = 1 ] || [ $app_pc = 1 ] || [ "$(get pc_build)" = failed ]; then
     if [ "$(num pc_tries)" -ge 2 ]; then RESULT_PC="build FAILED twice, waits for the next commit"; else
       # Stays like this when the build is cut off. An older build that waited is gone too: the folder can now
       # hold half of the new build and half of the old.
       put pc_pending 0; put pc_build failed; put pc_tries $(($(num pc_tries) + 1))
-      if ! build_pc $rust; then RESULT_PC="build FAILED"; failed pc PC
+      if ! build_pc $rust; then RESULT_PC="build FAILED"; tell_gave_up
       elif [ "$MODE" != --with-edits ] && [ "$(fp_rust)$(fp_app)" != "$rfp$afp" ]; then RESULT_PC="files changed during the build"; moved pc
       else put rust "$rfp"; put rust_sig "$(sig "$DLL")"; put app_pc "$afp"; put pc_sig "$(pc_sig)"; put pc_build ok; put pc_pending 1; fi
     fi
@@ -249,7 +259,7 @@ release_once() {
     if [ "$(num phone_tries)" -ge 2 ]; then RESULT_PHONE="build FAILED twice, waits for the next commit"
     elif [ -n "$(off_branch)" ]; then put wait_clean 1; RESULT_PHONE=waiting; say "phone build WAITS ($(off_branch))"; else
       put phone_pending 0; put phone_build failed; put phone_tries $(($(num phone_tries) + 1))
-      if ! build_phone; then RESULT_PHONE="build FAILED"; failed phone phone
+      if ! build_phone; then RESULT_PHONE="build FAILED"; tell_gave_up
       elif [ "$MODE" != --with-edits ] && [ "$(fp_app)" != "$afp" ]; then RESULT_PHONE="files changed during the build"; moved phone
       else put app_phone "$afp"; put phone_build ok; put phone_pending 1; fi
     fi
@@ -263,6 +273,11 @@ install_waiting() {
   if [ "$(get phone_pending)" = 1 ]; then
     install_phone; case $? in 0) RESULT_PHONE="installed $(get phone_vc)";; 2) RESULT_PHONE=waiting;; *) RESULT_PHONE="install FAILED";; esac
   fi
+}
+
+# The result of a half for which this run did nothing.
+idle() {
+  if [ "$(get "$1_build")" = failed ]; then echo "build FAILED, waits for the next commit"; else echo "up to date"; fi
 }
 
 # Is everything on hold because of the branch. A commit that comes in then is remembered: it goes out later.
@@ -279,7 +294,9 @@ main() {
   [ "$MODE" = --install-pending ] && [ -f "$RERUN" ] && MODE=$(cat "$RERUN")  # a commit that a cut-off run never saw
   while :; do
     RESULT_PC=; RESULT_PHONE=; WAITS=; rm -f "$RERUN"
-    if [ "$MODE" != --install-pending ]; then put pc_tries 0; put phone_tries 0; fi
+    if [ "$MODE" != --install-pending ]; then put pc_tries 0; put phone_tries 0; put pc_told 0; put phone_told 0; fi
+    tell_gave_up
+    if [ "$MODE" = --install-pending ] && ! owed; then break; fi  # there was only something to tell
     if stopped; then break; fi
     if [ "$MODE" != --install-pending ] || build_owed; then release_once; fi
     [ -f "$RERUN" ] || install_waiting
@@ -287,7 +304,8 @@ main() {
     MODE=$(cat "$RERUN"); say "a new commit came in meanwhile: again"
   done
   [ -n "$WAITS" ] || put wait_since 0
-  say "RESULT pc=${RESULT_PC:-up to date} phone=${RESULT_PHONE:-up to date}"
-  put last_result "$TS pc=${RESULT_PC:-up to date} phone=${RESULT_PHONE:-up to date}"
+  : "${RESULT_PC:=$(idle pc)}" "${RESULT_PHONE:=$(idle phone)}"
+  say "RESULT pc=$RESULT_PC phone=$RESULT_PHONE"
+  put last_result "$TS pc=$RESULT_PC phone=$RESULT_PHONE"
 }
 main; exit  # on one line: bash has read all of the file by now, so a commit that changes it cannot break this run

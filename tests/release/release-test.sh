@@ -66,7 +66,7 @@ echo "started a release" >> "$S/calls"
 EOF
   cat > "$S/repo/android/build-phone.sh" <<'EOF'
 #!/bin/bash
-echo "phone build $*" >> "$S/calls"; 
+echo "phone build $*" >> "$S/calls"
 if [ "$1" = --undo ]; then
   [ -f "$S/phone_runs" ] && exit  # the real one looks at the process in the note
   rm -rf "$S/repo/.git/phone-build"; exec git -C "$S/repo" checkout -q flutter/android/app/build.gradle
@@ -156,6 +156,13 @@ rm "$S/pid_alive"; run --install-pending; check 'the lock of a dead run does not
 echo 'kill -9 $(cat "$S/runpid"); sleep 1' > "$S/during"
 commit flutter/lib/main.dart dart3; run; sleep 2; check '(the run was cut off)' '[ -d "$S/repo/.git/release.lock" ]'
 run --install-pending; check 'a build that was cut off is done again' 'on_pc "dart3 rust1"'
+for i in 1 2; do
+  echo 'kill -9 $(cat "$S/runpid"); sleep 1' > "$S/during"
+  if [ $i = 1 ]; then commit flutter/lib/main.dart dart4; run; else run --install-pending; fi; sleep 2
+done
+: > "$S/calls"; run --install-pending; run --install-pending
+check 'a build that was cut off twice: not made again, and Filip is told once' '[ "$(calls "flutter build windows")" = 0 ] && [ "$(calls "Do tell")" = 1 ]'
+check 'and the phone still gets it' 'on_phone dart4'
 
 sandbox leftover  # N2, F4, F9: the edits of a phone build and its note of them (build-phone-test.sh tests the real script)
 leftover() { printf 'applicationId "church.x"\n' > "$S/repo/flutter/android/app/build.gradle"; mkdir -p "$S/repo/.git/phone-build"; }
