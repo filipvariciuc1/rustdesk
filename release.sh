@@ -136,9 +136,9 @@ install_pc() {
     put pc_pending 0; put pc_build failed; put pc_tries 0; return 3
   fi
   local busy; busy=$(ps1 -Do busy)
-  # The helper ends with "checked". Anything else, no answer at all included, means: do not install.
+  # The helper says "checked" and nothing else. A session, "unknown" or no answer at all means: do not install.
   if [ "$busy" != checked ]; then
-    say "PC install WAITS (RustDesk in use: $(echo "${busy:-the check gave no answer}" | grep -vx checked | head -3 | tr '\n' ' '))"; return 2
+    say "PC install WAITS ($(echo "${busy:-unknown: the check gave no answer}" | grep -vx checked | head -3 | tr '\n' ' '))"; return 2
   fi
   say "PC: install.ps1 -Force"
   local out; out=$(powershell.exe -NoProfile -ExecutionPolicy Bypass -File 'C:\dev\tools\rustdesk-power-app\install.ps1' -Force 2>&1 | tr -d '\r')

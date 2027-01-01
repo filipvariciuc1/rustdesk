@@ -1,30 +1,36 @@
-﻿# release-helper.ps1, used by release.sh. ASCII only.
+# release-helper.ps1, used by release.sh. ASCII only.
 #   -Do busy  : prints one line per reason the PC RustDesk is in use, then "checked". Only "checked" =
-#               safe to reinstall. No "checked" at the end = the check itself failed: do not install.
+#               safe to reinstall. "unknown: ..." without "checked" = Windows gave no answer: do not install.
 #   -Do tell -Text <words> : a Windows notification (a build failed twice)
 #   -Do setup : (re)creates the scheduled tasks RustDeskPowerRelease (every 15 min, installs pending
 #               builds) and RustDeskPowerReleaseNow (on demand, run by the post-commit hook)
 param([string]$Do = 'busy', [string]$Text = '')
 if ($Do -eq 'busy') {
-  $ids = @(Get-Process rustdesk -EA SilentlyContinue | ForEach-Object { [int]$_.Id })
-  if (-not $ids) { 'checked'; exit 0 }
-  $all = @(Get-CimInstance Win32_Process -EA SilentlyContinue)
-  if (-not $all) { 'could not list the running programs'; exit 0 }
+  # A list that Windows cannot give (it does that when memory is short) is not "nothing there". None of the three is
+  # ever empty on a PC that runs, so an empty one counts as no answer too.
+  try {
+    $all = @(Get-CimInstance Win32_Process -EA Stop)
+    $tcp = @(Get-NetTCPConnection -EA Stop)
+    $udp = @(Get-NetUDPEndpoint -EA Stop)
+  } catch { $all = @() }
+  if (-not ($all.Count -and $tcp.Count -and $udp.Count)) { 'unknown: Windows could not list the programs or their ports'; exit 0 }
+  $ids = @($all | Where-Object Name -eq 'rustdesk.exe' | ForEach-Object { [int]$_.ProcessId })
+  if (-not $ids.Count) { 'checked'; exit 0 }
   # A remote session (out or in, relay or direct, seat RDP) is a TCP link from a RustDesk process.
   # At rest RustDesk holds none (hbbs is UDP). 80/443 = short web calls (sync hub), not sessions.
-  Get-NetTCPConnection -State Established -EA SilentlyContinue |
-    Where-Object { $ids -contains $_.OwningProcess -and $_.RemoteAddress -notmatch '^(127\.|::1$)' -and $_.RemotePort -notin 80,443 } |
+  $tcp |
+    Where-Object { $_.State -eq 'Established' -and $ids -contains $_.OwningProcess -and $_.RemoteAddress -notmatch '^(127\.|::1$)' -and $_.RemotePort -notin 80,443 } |
     ForEach-Object { 'session: pid {0} -> {1}:{2}' -f $_.OwningProcess, $_.RemoteAddress, $_.RemotePort }
   # Or it runs over UDP or WebRTC (direct sessions, on by default), and then there is no TCP link at all.
-  # At rest only --server holds UDP: one port to hbbs and 21119 (LAN discovery). Its command line reads
-  # empty from a normal user. The window holds none; a few seconds of LAN discovery only delays an install.
-  $cmd = @{}
-  $all | Where-Object { $ids -contains [int]$_.ProcessId } | ForEach-Object { $cmd[[int]$_.ProcessId] = [string]$_.CommandLine }
-  Get-NetUDPEndpoint -EA SilentlyContinue |
+  # At rest only the process that others connect to holds UDP: 21119 (LAN discovery) and one port to hbbs. That is
+  # --server, or the open window when the service is gone: then it is no session, and the install repairs the service.
+  # Every other RustDesk process holds none; a few seconds of LAN discovery only delay an install.
+  # Never go by the command line: it reads empty for --server, and for a window started as administrator.
+  $way_in = @($udp | Where-Object LocalPort -eq 21119 | ForEach-Object { [int]$_.OwningProcess })
+  $udp |
     Where-Object { $ids -contains [int]$_.OwningProcess -and $_.LocalPort -ne 21119 -and $_.LocalAddress -notmatch '^(127\.|::1$)' } |
     Group-Object OwningProcess | ForEach-Object {
-      $line = $cmd[[int]$_.Name]
-      $rest = if ($line -and $line -notmatch '--(server|service)') { 0 } else { 1 }
+      $rest = if ($way_in -contains [int]$_.Name) { 1 } else { 0 }
       if ($_.Count -gt $rest) { 'session over UDP: pid {0} holds {1} UDP ports, {2} at rest' -f $_.Name, $_.Count, $rest }
     }
   # Android tabs (conhost + scrcpy) and seat tabs (rdp-view) are child programs of RustDesk.

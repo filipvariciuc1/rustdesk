@@ -1,23 +1,25 @@
 # Tests release-helper.ps1 -Do busy with made-up programs and links. Reads nothing real, changes nothing.
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tests/release/helper-test.ps1 [-Helper <path>]
 param([string]$Helper = (Join-Path $PSScriptRoot '..\..\release-helper.ps1'))
-$global:P = @(); $global:T = @(); $global:U = @(); $global:CimFails = $false
+$global:P = @(); $global:T = @(); $global:U = @(); $global:Fails = ''
 # Functions win over cmdlets, and the helper runs in a child scope, so it gets these.
 function Get-Process { $global:P | Where-Object Name -eq 'rustdesk.exe' | ForEach-Object { [pscustomobject]@{ Id = $_.ProcessId } } }
-function Get-CimInstance { if (-not $global:CimFails) { $global:P } }
-function Get-NetTCPConnection { $global:T }
-function Get-NetUDPEndpoint { $global:U }
+# Each list also holds something of another program, as on every PC that runs. $global:Fails names a list that Windows cannot give.
+function Get-CimInstance { [CmdletBinding()]param($Name) if ($global:Fails -match 'programs') { Write-Error 'no memory' } else { Prog 4 0 'System' $null; $global:P } }
+function Get-NetTCPConnection { [CmdletBinding()]param($State) if ($global:Fails -match 'tcp') { Write-Error 'no memory' } else { Tcp 4 '0.0.0.0' 0 'Listen'; $global:T } }
+function Get-NetUDPEndpoint { [CmdletBinding()]param() if ($global:Fails -match 'udp') { Write-Error 'no memory' } else { Udp 4 '0.0.0.0' 137; $global:U } }
 function Prog($id, $parent, $name, $cmd) { [pscustomobject]@{ ProcessId = $id; ParentProcessId = $parent; Name = $name; CommandLine = $cmd } }
-function Tcp($id, $ip, $port) { [pscustomobject]@{ OwningProcess = $id; RemoteAddress = $ip; RemotePort = $port } }
+function Tcp($id, $ip, $port, $state = 'Established') { [pscustomobject]@{ OwningProcess = $id; RemoteAddress = $ip; RemotePort = $port; State = $state } }
 function Udp($id, $ip, $port) { [pscustomobject]@{ OwningProcess = $id; LocalAddress = $ip; LocalPort = $port } }
 # As seen on the PC with no session: service and --server run as SYSTEM, so their command line is empty.
 $rest = (Prog 10 1 'rustdesk.exe' $null), (Prog 11 10 'rustdesk.exe' $null), (Prog 12 2 'rustdesk.exe' '"C:\Program Files\RustDesk\RustDesk.exe" --tray')
 $window = Prog 20 2 'rustdesk.exe' '"C:\Program Files\RustDesk\RustDesk.exe"'
 $restUdp = (Udp 11 '0.0.0.0' 59704), (Udp 11 '0.0.0.0' 21119)
 $bad = 0
+# free = "checked" and nothing else, unknown = the check says so and leaves "checked" out. release.sh installs on free only.
 function Check($what, $want) {
   $out = @(& $Helper -Do busy)
-  $got = if ($out | Where-Object { $_ -ne 'checked' }) { 'busy' } else { 'free' }
+  $got = if ($out.Count -eq 1 -and $out[0] -eq 'checked') { 'free' } elseif ($out -like 'unknown*' -and $out -notcontains 'checked') { 'unknown' } else { 'busy' }
   if ($got -ne $want) { $script:bad++; "FAIL $what (want $want, got $got): $($out -join ' | ')" } else { "ok   $what" }
 }
 $global:P = $rest; $global:U = $restUdp;                                        Check 'at rest, window closed' free
@@ -28,7 +30,28 @@ $global:T = @(); $global:U = $restUdp + (Udp 20 '192.168.0.3' 63739);           
 $global:U = $restUdp + (Udp 11 '192.168.0.3' 63740);                     Check 'someone connected to this PC over UDP' busy
 $global:U = @($restUdp[0], $restUdp[1], (Udp 99 '0.0.0.0' 5353));        Check 'UDP of another program' free
 $global:U = $restUdp; $global:P = $rest + $window + (Prog 30 20 'rdp-view.exe' 'rdp-view.exe'); Check 'seat tab' busy
-$global:P = $rest + $window; $global:CimFails = $true;                          Check 'programs cannot be listed' busy
-$global:P = @(); $global:CimFails = $false; $global:U = @();                           Check 'RustDesk not running' free
+$global:P = $rest + $window
+$global:Fails = 'programs';                                              Check 'programs cannot be listed' unknown
+$global:T = @(Tcp 20 '203.0.113.5' 21117); $global:Fails = 'tcp udp';    Check 'ports cannot be listed, with a session over a relay' unknown
+$global:T = @();                                                         Check 'ports cannot be listed' unknown
+$global:Fails = 'udp';                                                   Check 'UDP ports cannot be listed' unknown
+$global:Fails = 'tcp';                                                   Check 'TCP links cannot be listed' unknown
+$global:Fails = ''
+# The service is gone (an install that failed half way): the open window is the way in now, and holds the two ports.
+$global:P = @($window); $global:U = (Udp 20 '0.0.0.0' 50001), (Udp 20 '0.0.0.0' 21119)
+                                                                         Check 'service gone, only the window is open' free
+$global:U += Udp 20 '192.168.0.3' 63739;                                 Check 'service gone, a session through the window' busy
+# A window that was started as administrator shows no command line, like --server.
+$global:P = $rest + (Prog 20 2 'rustdesk.exe' $null); $global:U = $restUdp
+                                                                         Check 'window started as administrator' free
+$global:U = $restUdp + (Udp 20 '192.168.0.3' 63739);                     Check 'window started as administrator, one UDP session' busy
+# The check run from an administrator window sees every command line.
+$global:P = (Prog 10 1 'rustdesk.exe' '"C:\Program Files\RustDesk\RustDesk.exe" --service'), (Prog 11 10 'rustdesk.exe' '"C:\Program Files\RustDesk\RustDesk.exe" --server')
+$global:U = $restUdp;                                                    Check 'at rest, seen by an administrator' free
+$global:U = $restUdp + (Udp 11 '192.168.0.3' 63740);                     Check 'connected over UDP, seen by an administrator' busy
+$global:P = @(); $global:U = @();                                        Check 'RustDesk not running' free
+
+$odd = @([IO.File]::ReadAllBytes((Resolve-Path $Helper)) | Where-Object { ($_ -lt 32 -and $_ -notin 9, 10, 13) -or $_ -gt 126 })
+if ($odd) { $bad++; "FAIL the helper holds characters nobody sees: $($odd -join ',')" } else { 'ok   no hidden characters in the helper' }
 if ($bad) { "$bad FAILED"; exit 1 }
 'all passed'
