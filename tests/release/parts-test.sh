@@ -10,7 +10,7 @@ RUST_PATHS="src libs Cargo.toml Cargo.lock build.rs"
 take() {  # a function of release.sh by its name; the real folder is not in it
   eval "$(awk -v f="$1() {" 'index($0, f) == 1 { on = 1; print; if (/}$/) exit; next } on { print; if ($0 == "}") exit }' "$SRC" | sed 's#C:\\dev\\#X:\\#g; s#C:/dev/#X:/#g')"
 }
-for f in get num put dirty retry undo_cut_off off_branch build_owed install_pc_due install_gave_up installs owed held work wait_news wait_on \
+for f in get num put dirty retry undo_cut_off off_branch build_owed install_pc_due install_gave_up installs owed held work wait_news wait_tell wait_on \
   edits_text gave_up tell tell_gave_up mend_service install_failed tell_pc_install install_phone_due tell_phone_install install_pc install_phone fp_rust fp_app sig pc_sig mtime moved \
   release_once install_waiting idle stopped; do take $f; done
 # The stand-ins
@@ -20,7 +20,7 @@ phone_vc() { cat "$W/phone_has" 2>/dev/null || echo 1; }
 timeout() { case "$*" in *'install -r'*) echo "install phone" >> "$CALLS"; echo "Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]";; esac; }
 sleep() { echo "sleep $*" >> "$CALLS"; }
 SERVICE=Running
-ps1() { echo "ps1 $*" >> "$CALLS"; case "$*" in *'Do tell'*) [ -f "$W/tell_fails" ] || echo told;; *busy*) echo checked;; *service*) echo "$SERVICE";; esac; }
+ps1() { echo "ps1 $*" >> "$CALLS"; case "$*" in *'Do tell'*) [ -f "$W/tell_fails" ] || echo told;; *busy*) printf "%b" "$BUSY";; *service*) echo "$SERVICE";; esac; }
 powershell.exe() {
   echo "install pc" >> "$CALLS"; cp "$STATE" "$W/state_then"  # what a restart in the middle of the install leaves
   if [ -f "$W/install_fails" ]; then echo 'service install did not finish in 180 s'; else echo 'app.so match=True'; echo 'service: Running'; fi
@@ -47,7 +47,7 @@ git init -q -b power-buttons; git config user.name t; git config user.email t@ex
 git add -A; git commit -qm one
 reset() {  # back to: everything built and installed, folder clean, on power-buttons
   git checkout -qf power-buttons; git clean -qfd; rm -rf "$STATE" "$RERUN" "$W"/*_fails "$W"/phone_* "$G/phone-build"; : > "$CALLS"
-  MODE=--install-pending; WAITS=; DURING=; SERVICE=Running; RESULT_PC=; RESULT_PHONE=
+  MODE=--install-pending; WAITS=; PC_WAITS=; BUSY=checked; DURING=; SERVICE=Running; RESULT_PC=; RESULT_PHONE=
   build_pc; put rust "$(fp_rust)"; put app_pc "$(fp_app)"; put app_phone "$(fp_app)"; put rust_sig "$(sig "$DLL")"; put pc_sig "$(pc_sig)"
   put pc_build ok; put phone_build ok; : > "$CALLS"
 }
@@ -179,5 +179,18 @@ reset; put phone_pending 1; put phone_installs 3; TELL=tell_phone_install; untol
 reset; put pc_pending 1; put pc_installs 3; TELL=install_failed; untold 'the PC install was given up'
 reset; put app_pc x; put wait_clean 1; put wait_since "$(hours_ago 25)"; echo stray > flutter/note.txt; TELL=release_once; untold 'a day of waiting'
 reset; put pc_installs 1; put pc_service down; SERVICE=Stopped; THEN=yes; TELL=install_failed; untold 'the service does not run'
+
+# An install that waits for RustDesk on the PC: a port that only looks like a session would hold it up for ever
+reset; put pc_pending 1; BUSY='session over UDP: pid 11 holds 2 UDP ports, 1 at rest\nchecked'; install_waiting
+check 'RustDesk looks in use: the install waits, nobody is told yet' '[ "$(calls "^install pc")" = 0 ] && [ "$(calls "Do tell")" = 0 ] && [ "$(does)" = yes ]'
+put pc_wait_since "$(hours_ago 23)"; install_waiting; check 'after 23 hours: still quiet' '[ "$(calls "Do tell")" = 0 ]'
+put pc_wait_since "$(hours_ago 25)"; install_waiting
+check 'after a day Filip is told, with the reason' '[ "$(calls "Do tell")" = 1 ] && last "Do tell" | grep -q "since ../../.... ..:.. [AP]M, because RustDesk on the PC looks in use (session over UDP: pid 11 holds"'
+install_waiting; install_waiting; check 'once' '[ "$(calls "Do tell")" = 1 ]'
+BUSY=checked; install_waiting; check 'it is free again: installed' '[ "$(calls "^install pc")" = 1 ] && [ "$(get pc_pending)" = 0 ]'
+reset; put pc_pending 1; put wait_since "$(hours_ago 50)"; put wait_told 1; put pc_wait_since "$(hours_ago 25)"; BUSY="session: pid 123456 -> $(printf '%0150d' 1)\nchecked"; install_waiting
+check 'told also when he was told of edits before' '[ "$(calls "Do tell")" = 1 ]'
+check 'the message fits into a Windows notification (255 characters)' 'M=$(last "Do tell"); M=${M#*-Text }; [ ${#M} -le 255 ] && [ ${#M} -gt 150 ]'
+reset; put pc_pending 1; put pc_wait_since "$(hours_ago 25)"; BUSY=; install_waiting; check 'no answer from Windows day after day: told too' 'last "Do tell" | grep -q "the check gave no answer"'
 
 echo; [ $BAD = 0 ] && echo "all passed" || { echo "$BAD FAILED"; exit 1; }

@@ -34,6 +34,7 @@ RUST_PATHS="src libs Cargo.toml Cargo.lock build.rs"
 # pc_service=down the service did not run after one, or nobody has looked yet.
 # phone_installs, phone_install_told = the same for the phone, but only tries that failed.
 # wait_clean=1 a build is put off. wait_since, wait_told = since when nothing can go out (0 = not now), and if Filip knows.
+# pc_wait_since, pc_wait_told = the same for a PC install that waits because RustDesk looks in use.
 get() { grep -m1 "^$1=" "$STATE" 2>/dev/null | cut -d= -f2-; }
 num() { local n; n=$(get "$1"); echo "${n:-0}"; }
 put() { touch "$STATE"; grep -v "^$1=" "$STATE" > "$STATE.tmp"; echo "$1=$2" >> "$STATE.tmp"; mv "$STATE.tmp" "$STATE"; }
@@ -90,9 +91,9 @@ held() {
   echo "$h"
 }
 # Something to say about the wait: it is new, or it has lasted a day and Filip does not know.
-wait_news() {
-  local since; since=$(num wait_since)
-  [ "$since" = 0 ] || { [ "$(get wait_told)" != 1 ] && [ $(($(date +%s) - since)) -ge 86400 ]; }
+wait_news() {  # $1 = nothing, or pc_ for the PC install
+  local since; since=$(num "${1:-}wait_since")
+  [ "$since" = 0 ] || { [ "$(get "${1:-}wait_told")" != 1 ] && [ $(($(date +%s) - since)) -ge 86400 ]; }
 }
 # For the 15-min task: is there something to do now. Only reads, so it needs no lock.
 work() {
@@ -182,7 +183,10 @@ install_pc() {
   local busy; busy=$(ps1 -Do busy)
   # The helper says "checked" and nothing else. A session, "unknown" or no answer at all means: do not install.
   if [ "$busy" != checked ]; then
-    say "PC install WAITS ($(echo "${busy:-unknown: the check gave no answer}" | grep -vx checked | head -3 | tr '\n' ' '))"; return 2
+    why=$(echo "${busy:-unknown: the check gave no answer}" | grep -vx checked)
+    say "PC install WAITS ($(echo "$why" | head -3 | tr '\n' ' '))"; PC_WAITS=1
+    # What looks like a session may be none, and then only a new start of RustDesk ends the wait.
+    wait_tell pc_ "RustDesk on the PC looks in use ($(echo "$why" | head -1 | cut -c1-75)); if it is not, restart the PC"; return 2
   fi
   # An install that is cut off counts too, and may have taken the service along: the next run looks at it.
   put pc_installs $(($(num pc_installs) + 1)); put pc_service down
@@ -251,9 +255,12 @@ moved() { put "$1_tries" $(($(num "$1_tries") - 1)); put wait_clean 1; say "file
 wait_on() {  # $1 = what stops it, one per line; $2 = the same for Filip
   WAITS=1
   if wait_news || [ "$MODE" != --install-pending ]; then say "release WAITS for:"; echo "$1" | head -20; fi
-  if [ "$(num wait_since)" = 0 ]; then put wait_since "$(date +%s)"; put wait_told 0
-  elif wait_news; then
-    tell "A RustDesk update has been waiting since $(date -d "@$(num wait_since)" '+%m/%d/%Y %I:%M %p'), because in C:\dev\rustdesk-power $2. It goes out by itself once that is settled." && put wait_told 1
+  wait_tell '' "in C:\dev\rustdesk-power $2"
+}
+wait_tell() {  # $1 = as for wait_news; $2 = why, for Filip
+  if [ "$(num "$1wait_since")" = 0 ]; then put "$1wait_since" "$(date +%s)"; put "$1wait_told" 0
+  elif wait_news "$1"; then
+    tell "A RustDesk update has been waiting since $(date -d "@$(num "$1wait_since")" '+%m/%d/%Y %I:%M %p'), because $2. It goes out by itself once that is settled." && put "$1wait_told" 1
   fi
   return 0
 }
@@ -335,7 +342,7 @@ main() {
   [ "$MODE" = --install-pending ] && [ -f "$RERUN" ] && MODE=full  # a commit that a cut-off run never saw.
   # Never --with-edits here, also when that was asked for: by now other edits may lie there, half finished.
   while :; do
-    RESULT_PC=; RESULT_PHONE=; WAITS=; rm -f "$RERUN"
+    RESULT_PC=; RESULT_PHONE=; WAITS=; PC_WAITS=; rm -f "$RERUN"
     if [ "$MODE" != --install-pending ]; then put pc_tries 0; put phone_tries 0; put pc_told 0; put phone_told 0
       [ "$(num pc_installs)" -lt 3 ] || put pc_installs 2  # a build whose install was given up: one more try per commit
       [ "$(num phone_installs)" -lt 3 ] || put phone_installs 2
@@ -351,6 +358,7 @@ main() {
   done
   tell_pc_install  # at the end: the install of this run may have repaired it
   [ -n "$WAITS" ] || put wait_since 0
+  [ -n "$PC_WAITS" ] || put pc_wait_since 0
   : "${RESULT_PC:=$(idle pc)}" "${RESULT_PHONE:=$(idle phone)}"
   say "RESULT pc=$RESULT_PC phone=$RESULT_PHONE"
   put last_result "$TS pc=$RESULT_PC phone=$RESULT_PHONE"

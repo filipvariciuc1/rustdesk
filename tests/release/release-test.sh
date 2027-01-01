@@ -103,7 +103,9 @@ sandbox busy  # R5
 echo 'session over UDP: pid 1' > "$S/busy"; commit flutter/lib/main.dart dart2; run
 check 'RustDesk in use: the PC install waits' 'on_pc "dart1 rust1" && [ "$(st pc_pending)" = 1 ]'
 : > "$S/busy"; [ -n "$FREE" ] && { run --install-pending; check 'the check gives no answer: the install waits' 'on_pc "dart1 rust1"'; }
-echo "$FREE" > "$S/busy"; run --install-pending; check 'free again: the 15-min task installs it' 'on_pc "dart2 rust1"'
+echo 'session over UDP: pid 1' > "$S/busy"; sed -i "s/^pc_wait_since=.*/pc_wait_since=$(date -d '25 hours ago' +%s)/" "$S/repo/.git/release-state"; run --install-pending; run --install-pending
+check 'after a day of waiting Filip is told, once' '[ "$(calls "Do tell.*looks in use (session over UDP: pid 1)")" = 1 ]'
+echo "$FREE" > "$S/busy"; run --install-pending; check 'free again: the 15-min task installs it' 'on_pc "dart2 rust1" && [ "$(st pc_wait_since)" = 0 ]'
 
 sandbox rerun  # R4
 cat > "$S/during_install" <<'EOF'
