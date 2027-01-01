@@ -60,6 +60,7 @@ void main() {
     final rig = Rig();
     final broken = rig.logins.open(casier, '1001', () => throw 'no window');
     await expectLater(broken, throwsA('no window'));
+    expect(rig.nuc('rdp_view_ctl'), ''); // the port that nobody read is gone
     await rig.open(secretar, '1002');
     expect(rig.signedIn, hasLength(1));
   });
